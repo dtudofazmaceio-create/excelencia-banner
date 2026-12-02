@@ -165,6 +165,21 @@ code{background:var(--blush);padding:1px 6px;border-radius:6px;font-size:13px;ov
 .bar i{display:block;height:100%;width:0;background:var(--wine);transition:width .25s}
 .log{font-size:12.5px;color:var(--muted);max-height:180px;overflow:auto;background:var(--ivory);border-radius:10px;padding:10px 12px;white-space:pre-wrap}
 .log .e{color:var(--err)}.log .k{color:var(--ok)}
+.sheet{width:min(620px,100%)}
+.sh-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:4px}
+.sgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:14px 0 6px}
+.sopt{all:unset;box-sizing:border-box;cursor:pointer;display:flex;gap:12px;align-items:center;border:1px solid var(--line);border-radius:14px;padding:12px;min-height:64px;background:#fff}
+.sopt:hover{background:var(--ivory)}
+.sopt:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
+.sopt[aria-disabled=true]{opacity:.5;pointer-events:none}
+.sopt .ic{width:44px;height:44px;border-radius:12px;display:grid;place-items:center;color:#fff;flex:none}
+.sopt .ic svg{width:24px;height:24px}
+.sopt .wa{background:#1fa855}.sopt .ig{background:linear-gradient(135deg,#f58529,#dd2a7b 55%,#8134af)}.sopt .ot{background:var(--wine)}
+.sopt b{display:block;font-size:14px;line-height:1.25}.sopt small{color:var(--muted);font-size:12px;line-height:1.3;display:block}
+.sopt.wide{grid-column:1/-1}
+.tipbox{background:#eef8f1;border:1px solid #cfe9d8;color:#1d5a37;border-radius:12px;padding:12px 14px;font-size:14px;margin-top:12px}
+.tipbox b{display:block;margin-bottom:2px}
+@media (max-width:600px){.ov.sheetOv{place-items:end center;padding:0}.ov.sheetOv .dlg{border-radius:20px 20px 0 0;width:100%;max-height:92vh;padding:20px 16px calc(20px + var(--sab))}.sgrid{grid-template-columns:1fr}}
 .toast{position:fixed;left:50%;bottom:calc(24px + var(--sab));transform:translateX(-50%) translateY(20px);background:var(--ink);color:#fff;padding:12px 18px;border-radius:12px;opacity:0;pointer-events:none;transition:.25s;z-index:60;max-width:90vw;font-size:14px}
 .toast.on{opacity:1;transform:translateX(-50%)}
 .tabs{display:none}
@@ -224,7 +239,7 @@ code{background:var(--blush);padding:1px 6px;border-radius:6px;font-size:13px;ov
             <input class="inp grow" id="urlIn" type="url" inputmode="url" placeholder="https://excelencialingerie.com.br/catalogo/…" required>
             <button class="btn" type="submit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M13 6l6 6-6 6"/></svg>Carregar</button>
           </form>
-          <p class="hint">O sistema lê os produtos pelo link. Se a página não trouxer as informações, ele baixa o catálogo em PDF e lê sozinho.</p>
+          <p class="hint">O sistema baixa o PDF do catálogo pelo link e separa fotos, informações e valores de cada produto.</p>
           <div class="or">ou</div>
           <div class="row">
             <label class="btn ghost" for="pdfIn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 16V4M7 9l5-5 5 5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>Enviar PDF do catálogo</label>
@@ -238,6 +253,23 @@ code{background:var(--blush);padding:1px 6px;border-radius:6px;font-size:13px;ov
           <h2>Meus catálogos</h2>
           <div class="clist" id="clist" style="margin-top:12px"></div>
         </div>
+      </div>
+      <div class="card" style="margin-top:18px" id="bkCard">
+        <h2>Backup dos catálogos</h2>
+        <p class="hint">Gere um arquivo com os catálogos já separados (fotos, informações e valores) e envie para as revendedoras. Elas só restauram o arquivo, sem precisar ler o catálogo de novo.</p>
+        <div class="row" style="margin-top:14px">
+          <button class="btn" id="bkNew"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 4v11M7 10l5 5 5-5M4 19h16"/></svg>Criar backup</button>
+          <label class="btn ghost" for="bkIn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 16V5M7 10l5-5 5 5M4 19h16"/></svg>Restaurar backup</label>
+          <input type="file" id="bkIn" accept=".zip,application/zip,application/x-zip-compressed,application/octet-stream" hidden>
+        </div>
+        <details style="margin-top:16px">
+          <summary style="cursor:pointer;font-weight:600;min-height:32px">Enviar por link (opcional)</summary>
+          <p class="hint">Publique o arquivo de backup no site, por exemplo na pasta do Studio, e cole o endereço abaixo. Quem abrir o link gerado recebe os catálogos automaticamente.</p>
+          <label class="f" for="bkUrl">Endereço do arquivo de backup</label>
+          <input class="inp" id="bkUrl" type="url" inputmode="url" placeholder="https://excelencialingerie.com.br/studio/backup-modeladores.zip">
+          <label class="f" for="bkLink">Link para as revendedoras</label>
+          <div class="row"><input class="inp grow" id="bkLink" readonly placeholder="Preencha o endereço acima"><button class="btn ghost sm" id="bkCopy" type="button">Copiar link</button></div>
+        </details>
       </div>
     </section>
 
@@ -263,7 +295,7 @@ code{background:var(--blush);padding:1px 6px;border-radius:6px;font-size:13px;ov
           </div>
           <div class="canvasWrap"><canvas id="preview" width="1080" height="1920" aria-label="Prévia do banner"></canvas></div>
           <div class="stageActs">
-            <button class="btn" id="shareBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="M8.2 10.8l7.6-4.5M8.2 13.2l7.6 4.5"/></svg>Compartilhar</button>
+            <button class="btn" id="shareBtn" aria-haspopup="dialog"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="M8.2 10.8l7.6-4.5M8.2 13.2l7.6 4.5"/></svg>Compartilhar</button>
             <button class="btn ghost" id="dlBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 4v12M7 11l5 5 5-5M4 20h16"/></svg>Baixar imagem</button>
           </div>
         </div>
@@ -398,8 +430,41 @@ code{background:var(--blush);padding:1px 6px;border-radius:6px;font-size:13px;ov
     <div class="bar"><i id="batchBar"></i></div>
     <div class="row" style="justify-content:flex-end">
       <button class="btn ghost" id="batchClose">Fechar</button>
-      <button class="btn ghost" id="batchShare">Compartilhar</button>
+      <button class="btn ghost" id="batchShare">Compartilhar no WhatsApp / Instagram</button>
       <button class="btn" id="batchZip">Baixar ZIP</button>
+    </div>
+  </div>
+</div>
+
+<!-- backup -->
+<div class="ov" id="bkOv" role="dialog" aria-modal="true" aria-labelledby="bkT">
+  <div class="dlg">
+    <h2 id="bkT">Criar backup</h2>
+    <p class="hint">Escolha os catálogos que vão no arquivo.</p>
+    <div id="bkList" style="display:flex;flex-direction:column;gap:6px;margin:14px 0"></div>
+    <label style="display:flex;gap:10px;align-items:flex-start;cursor:pointer;font-size:14px;padding:10px 0;border-top:1px solid var(--line)"><input type="checkbox" id="bkBrand" style="width:20px;height:20px;accent-color:var(--wine);flex:none;margin-top:1px"><span><b>Incluir minha marca</b><br><span class="hint" style="margin:0">Logo, nome e contato. Deixe desmarcado ao enviar para revendedoras: cada uma usa a própria marca.</span></span></label>
+    <div class="row" style="justify-content:flex-end;margin-top:10px"><button class="btn ghost" id="bkCancel">Cancelar</button><button class="btn" id="bkGo">Criar backup</button></div>
+  </div>
+</div>
+
+<!-- compartilhar -->
+<div class="ov sheetOv" id="shareOv" role="dialog" aria-modal="true" aria-labelledby="shareT">
+  <div class="dlg sheet">
+    <div class="sh-head"><h2 id="shareT">Compartilhar banner</h2><button class="iconbtn" id="shareX" aria-label="Fechar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <p class="hint" id="shareState">Preparando as imagens…</p>
+    <div class="sgrid">
+      <button class="sopt" data-s="wa-status" aria-disabled="true"><span class="ic wa"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8.5" stroke-dasharray="4 2.6"/><circle cx="12" cy="12" r="4.2" fill="currentColor" stroke="none"/></svg></span><span><b>Status do WhatsApp</b><small>Vertical 1080×1920</small></span></button>
+      <button class="sopt" data-s="wa-chat" aria-disabled="true"><span class="ic wa"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 18.5l1.3-3.8A8 8 0 1 1 9 18.9z"/><path d="M9 10h6M9 13h4"/></svg></span><span><b>WhatsApp · conversa ou grupo</b><small>Envia com a legenda do produto</small></span></button>
+      <button class="sopt" data-s="ig-story" aria-disabled="true"><span class="ic ig"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M10 7.5h4"/></svg></span><span><b>Instagram Stories</b><small>Vertical 1080×1920</small></span></button>
+      <button class="sopt" data-s="ig-feed" aria-disabled="true"><span class="ic ig"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="3" width="16" height="18" rx="2.5"/><path d="M4 16l4.5-4.5 3.5 3.5 2.5-2.5L20 18"/></svg></span><span><b>Instagram Feed</b><small>1080×1350 · legenda copiada</small></span></button>
+      <button class="sopt wide" data-s="other" aria-disabled="true"><span class="ic ot"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="M8.2 10.8l7.6-4.5M8.2 13.2l7.6 4.5"/></svg></span><span><b>Outros apps</b><small>Facebook, Telegram, e-mail… no formato escolhido no editor</small></span></button>
+    </div>
+    <div class="tipbox" id="shareTip" hidden></div>
+    <label class="f" for="capt">Legenda</label>
+    <textarea class="inp" id="capt" rows="6"></textarea>
+    <div class="row" style="margin-top:8px;justify-content:space-between">
+      <label style="display:flex;gap:8px;align-items:center;font-size:14px;min-height:44px;cursor:pointer"><input type="checkbox" id="captPrice" style="width:20px;height:20px;accent-color:var(--wine)">Incluir valor na legenda</label>
+      <button class="btn ghost sm" id="captCopy">Copiar legenda</button>
     </div>
   </div>
 </div>

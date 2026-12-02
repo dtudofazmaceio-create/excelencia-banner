@@ -1,5 +1,5 @@
 /* Service worker: deixa o app abrir sem internet e acelera o carregamento */
-const CACHE = 'excelencia-studio-v2';
+const CACHE = 'excelencia-studio-v5';
 const SHELL = ['./', './index.html', './app.js', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png'];
 const CDN = /^(https:\/\/cdnjs\.cloudflare\.com|https:\/\/fonts\.(googleapis|gstatic)\.com)/;
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });

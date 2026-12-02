@@ -9,17 +9,14 @@ ARQUIVOS
   icons/                ícones (Android, iPhone, computador)
 
 COMO O SISTEMA LÊ O CATÁLOGO (automático)
-  Etapa 1 · Lê a página do link: blocos de produto, dados estruturados
-            (JSON-LD) e dados embutidos. Se achar os produtos com
-            referência/cores/tamanhos, usa esses dados e baixa as fotos.
-  Etapa 2 · Se a página não trouxer os produtos, baixa o catálogo em PDF
-            (o próprio link, link de PDF achado na página, ou LINK/pdf)
-            e extrai fotos e informações de cada página.
-  Último recurso · Se o site bloquear tudo, aparece a tela "Falta só um
-            passo": a revendedora toca em "Baixar o PDF" e depois em
-            "Selecionar o PDF baixado". O sistema faz o resto.
+  O sistema NÃO lê a página do link: vai direto baixar o PDF.
+    - Se o link já termina em /pdf (ou .pdf), baixa esse endereço.
+    - Se não, baixa LINK + /pdf (padrão dos catálogos da loja).
+  Depois extrai fotos, nome, ref., cores, tamanhos e valor de cada produto.
+  Último recurso · Se o site bloquear o download, aparece a tela "Falta só
+            um passo": "Baixar o PDF" e depois "Selecionar o PDF baixado".
 
-  Para baixar o link/PDF, o sistema tenta nesta ordem:
+  Para baixar o PDF, o sistema tenta nesta ordem:
     1. direto (funciona quando o Studio está no mesmo site do catálogo);
     2. proxy próprio (se configurado em Minha marca > Avançado);
     3. proxy.php (vem junto, roda em qualquer hospedagem com PHP);
@@ -31,7 +28,7 @@ COMO PUBLICAR (recomendado)
   2. Mande esse endereço para as revendedoras.
   O site precisa estar em HTTPS (o de vocês já está).
 
-  O proxy.php só busca páginas e PDFs dos domínios em $PERMITIDOS
+  O proxy.php só busca arquivos dos domínios em $PERMITIDOS
   (já vem com excelencialingerie.com.br) e fotos, para não virar um
   proxy aberto. Se as fotos ou o PDF ficarem em outro domínio
   (ex.: um CDN), acrescente esse domínio na lista.
@@ -71,3 +68,39 @@ COMO O SISTEMA SEPARA O PDF
 
 DADOS
   Tudo fica salvo no próprio aparelho (IndexedDB). Nada é enviado para servidor.
+
+COMPARTILHAR (botão "Compartilhar" no editor)
+  - Status do WhatsApp ...... gera a versão vertical 1080×1920 e abre o menu do
+                              celular: tocar em WhatsApp > "Meu status".
+  - WhatsApp conversa/grupo . envia o banner com a legenda do produto.
+  - Instagram Stories ....... versão vertical 1080×1920 (Instagram > Stories).
+  - Instagram Feed .......... versão 1080×1350; a legenda é copiada para colar.
+  - Outros apps ............. Facebook, Telegram, e-mail etc.
+  A legenda é montada automaticamente (nome, ref., cores, tamanhos, contato) e
+  pode ser editada; o valor entra na legenda só se a opção estiver marcada.
+  Por segurança, nenhum site consegue publicar sozinho no WhatsApp ou no
+  Instagram: o sistema prepara tudo e abre o menu de compartilhar do celular,
+  e a revendedora confirma com um toque no app de destino.
+  No computador: a imagem é copiada (cole no WhatsApp Web com Ctrl+V) ou
+  baixada. Status e Stories só podem ser postados pelo celular.
+  Em lote (aba Produtos > Gerar banners): 1º toque gera, 2º toque compartilha
+  (até 10 imagens por vez, limite do celular).
+
+BACKUP (aba Catálogos > Backup dos catálogos)
+  Gerente:
+    1. Importe o catálogo (link ou PDF) e confira nomes, cores, tamanhos e valores.
+    2. Toque em "Criar backup", escolha os catálogos e baixe o arquivo .zip.
+       Deixe "Incluir minha marca" desmarcado ao enviar para revendedoras.
+    3. Envie o arquivo (WhatsApp como documento, e-mail, Drive) OU publique o
+       arquivo no site e gere o "Link para as revendedoras".
+  Revendedora:
+    - Arquivo: "Restaurar backup" e escolher o .zip recebido; ou
+    - Link: abrir o link recebido; os catálogos são baixados e restaurados.
+  Detalhes:
+    - O backup leva fotos já separadas, nome, ref., cores, tamanhos, valores,
+      foto principal e enquadramento. Nada precisa ser processado de novo.
+    - Restaurar de novo o mesmo catálogo ATUALIZA o que existe (substitui).
+    - Pelo link, se a versão já foi recebida, o sistema avisa e não repete.
+    - A marca da revendedora nunca é substituída pela do backup.
+    - Para o link funcionar, publique o .zip no mesmo site do Studio
+      (ex.: excelencialingerie.com.br/studio/backup-modeladores.zip).

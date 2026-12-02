@@ -132,6 +132,7 @@ async function fetchAny(url, log = () => {}, opt = {}) {
       if (/^\s*<\?php/i.test(head)) throw new Error('servidor sem PHP');
       if (opt.expect === 'pdf' && !isPdf(buf)) throw new Error('não veio um PDF');
       if (opt.expect === 'image' && /^\s*</.test(head)) throw new Error('não veio uma imagem');
+      if (opt.expect === 'zip' && !(head.charCodeAt(0) === 80 && head.charCodeAt(1) === 75)) throw new Error('não veio um arquivo de backup');
       if (r.n !== 'direto') log(`Acesso liberado pelo ${r.n}.`, 'k');
       return { buf, type: res.headers.get('content-type') || '' };
     } catch (e) { console.info(`Sem acesso (${r.n}) a ${url}:`, e.name === 'AbortError' ? 'tempo esgotado' : e.message); }
@@ -150,65 +151,30 @@ function nameFromUrl(url) {
 
 async function importUrl(url) {
   url = url.trim();
-  prog.open('Lendo o catálogo…', 'Etapa 1 de 2 · lendo os produtos pelo link');
+  prog.open('Baixando o catálogo…', 'Baixando o PDF do catálogo');
   const log = (m, c) => prog.log(m, c);
   const meta = { name: nameFromUrl(url), url, source: 'link' };
-  const pdfRe = /(\.pdf|\/pdf)\/?(\?.*)?$/i;
-  const isPdfUrl = pdfRe.test(url);
-  const pageUrl = isPdfUrl ? url.replace(/\/pdf\/?(\?.*)?$/i, '').replace(/\.pdf(\?.*)?$/i, '') : url;
-  const pdfCands = [];
-  const addPdf = u => { if (u && !pdfCands.includes(u)) pdfCands.push(u); };
-  if (isPdfUrl) addPdf(url);
-  let htmlItems = null;
-  try {
-    /* ---- Etapa 1: ler os produtos direto pelo link ---- */
+  // vai direto ao PDF: o próprio link (se já for o PDF) ou o link + /pdf
+  const isPdfUrl = /(\.pdf|\/pdf)\/?(\?.*)?$/i.test(url);
+  const pdfCands = isPdfUrl ? [url] : [url.replace(/\/?(\?.*)?$/, '/pdf'), url];
+  for (const pu of pdfCands) {
     try {
-      log('Abrindo o link do catálogo…');
-      const r = await fetchAny(pageUrl, log);
-      if (isPdf(r.buf)) { log('O link já é o PDF do catálogo.', 'k'); return await importPdf(r.buf, meta); }
-      const doc = new DOMParser().parseFromString(new TextDecoder().decode(r.buf), 'text/html');
-      findPdfLinks(doc, pageUrl).forEach(addPdf);
-      htmlItems = parseHtml(doc, pageUrl);
-      if (goodItems(htmlItems)) {
-        log(`Encontrei ${htmlItems.length} produtos na página. Baixando as fotos…`, 'k');
-        try { return await saveItems(meta, htmlItems); } catch (e) { log(e.message + ' Vou usar o PDF.', 'e'); }
-      } else log(htmlItems.length ? `A página mostra ${htmlItems.length} foto(s), mas sem as informações dos produtos.` : 'A página não traz os produtos em formato de leitura.');
-    } catch (e) { log('Leitura pelo link não concluída: ' + e.message, 'e'); }
-
-    /* ---- Etapa 2: baixar o catálogo em PDF e ler ---- */
-    addPdf(pageUrl.replace(/\/?(\?.*)?$/, '/pdf'));
-    if (/\.html?$/i.test(pageUrl)) addPdf(pageUrl.replace(/\.html?$/i, '.pdf'));
-    $('#progS').textContent = 'Etapa 2 de 2 · baixando o catálogo em PDF';
-    for (const pu of pdfCands) {
-      try {
-        log('Baixando o PDF do catálogo…');
-        const r = await fetchAny(pu, log, { expect: 'pdf' });
-        log(`PDF baixado (${(r.buf.byteLength / 1048576).toFixed(1)} MB). Lendo os produtos…`, 'k');
-        meta.pdf = pu;
-        return await importPdf(r.buf, meta);
-      } catch (e) { log(e.message, 'e'); }
-    }
-    if (htmlItems && htmlItems.length) { log('Usando as fotos encontradas na página.'); return await saveItems(meta, htmlItems); }
-    throw new Error('Sem acesso ao catálogo.');
-  } catch (e) {
-    console.error(e);
-    const pdfUrl = pdfCands[0] || url;
-    prog.finish('Falta só um passo', 'O site do catálogo não liberou a leitura automática neste aparelho. Baixe o PDF e selecione o arquivo: o sistema faz o resto.', [
-      { label: 'Fechar', ghost: true },
-      { label: '1 · Baixar o PDF', ghost: true, keep: true, fn: () => { const a = document.createElement('a'); a.href = pdfUrl; a.target = '_blank'; a.rel = 'noopener'; a.download = ''; document.body.appendChild(a); a.click(); a.remove(); } },
-      { label: '2 · Selecionar o PDF baixado', fn: () => { pendingMeta = { ...meta, source: 'pdf' }; $('#pdfIn').click(); } }
-    ]);
+      const r = await fetchAny(pu, log, { expect: 'pdf' });
+      log(`PDF baixado (${(r.buf.byteLength / 1048576).toFixed(1).replace('.', ',')} MB). Separando produtos…`, 'k');
+      $('#progS').textContent = 'Separando fotos e informações';
+      meta.pdf = pu;
+      return await importPdf(r.buf, meta);
+    } catch (e) { console.warn(e); if (/PDF|fotos/.test(e.message) && !/baixar/.test(e.message)) log(e.message, 'e'); }
   }
+  log('Não foi possível baixar o PDF automaticamente neste aparelho.', 'e');
+  const pdfUrl = pdfCands[0];
+  prog.finish('Falta só um passo', 'O site do catálogo não liberou o download automático neste aparelho. Baixe o PDF e selecione o arquivo: o sistema faz o resto.', [
+    { label: 'Fechar', ghost: true },
+    { label: '1 · Baixar o PDF', ghost: true, keep: true, fn: () => { const a = document.createElement('a'); a.href = pdfUrl; a.target = '_blank'; a.rel = 'noopener'; a.download = ''; document.body.appendChild(a); a.click(); a.remove(); } },
+    { label: '2 · Selecionar o PDF baixado', fn: () => { pendingMeta = { ...meta, source: 'pdf' }; $('#pdfIn').click(); } }
+  ]);
 }
 let pendingMeta = null;
-const goodItems = items => items.length >= 2 && items.filter(i => i.urls.length && (i.info.ref || i.info.colors.length || i.info.sizes.length)).length >= items.length * 0.5;
-function findPdfLinks(doc, base) {
-  return $$('a[href],iframe[src],embed[src],object[data],link[href]', doc)
-    .map(e => e.getAttribute('href') || e.getAttribute('src') || e.getAttribute('data'))
-    .filter(h => h && /(\.pdf(\?|#|$)|\/pdf\/?(\?|#|$))/i.test(h))
-    .map(h => { try { return new URL(h, base).href; } catch { return null; } }).filter(Boolean);
-}
-
 /* ---------- salvar produtos (do PDF ou da página) ---------- */
 async function saveItems(meta, items) {
   $('#progS').textContent = 'Salvando os produtos no aparelho…';
@@ -448,109 +414,6 @@ async function parsePdf(buf) {
   return keep.map(g => ({ page: g.page, info: g.info, canvases: g.imgs.map(m => m.canvas) }));
 }
 async function importPdf(buf, meta) { return saveItems(meta, await parsePdf(buf)); }
-
-/* ---------- Página HTML: dados estruturados, JSON embutido e blocos de produto ---------- */
-const IMG_BAD = /^data:|\.svg(\?|$)|\.gif(\?|$)|logo|icon|sprite|favicon|whatsapp|instagram|facebook|pixel|placeholder|loading|banner-topo/i;
-const absUrl = (u, base) => { try { return new URL(String(u).trim(), base).href; } catch { return null; } };
-const looksImg = u => typeof u === 'string' && /\.(jpe?g|png|webp|avif)(\?|#|$)/i.test(u) || (typeof u === 'string' && /\/(image|img|images|fotos?|uploads?|media|produtos?)\//i.test(u) && !/\.(js|css|json|html?)(\?|$)/i.test(u));
-function imgsFrom(v, base, out = []) {
-  if (!v) return out;
-  if (typeof v === 'string') { if (looksImg(v) && !IMG_BAD.test(v)) { const a = absUrl(v, base); if (a && !out.includes(a)) out.push(a); } }
-  else if (Array.isArray(v)) v.forEach(x => imgsFrom(x, base, out));
-  else if (typeof v === 'object') ['url', 'src', 'href', 'original', 'large', 'grande', 'full', 'path', 'imagem', 'image', 'foto', 'zoom', 'medium', 'thumb'].forEach(k => v[k] && imgsFrom(v[k], base, out));
-  return out;
-}
-const pick = (o, keys) => { for (const k of Object.keys(o)) if (keys.test(k) && o[k] != null && o[k] !== '') return o[k]; return null; };
-const listOf = v => !v ? [] : Array.isArray(v) ? v.flatMap(x => typeof x === 'object' && x ? [x.nome || x.name || x.cor || x.color || x.tamanho || x.size || x.valor || x.value || x.title || ''] : [String(x)]).filter(Boolean) : typeof v === 'string' ? splitList(v) : [];
-function productsFromJson(root, base) {
-  const found = [], seen = new Set();
-  const walk = (o, depth) => {
-    if (!o || depth > 12 || typeof o !== 'object') return;
-    if (Array.isArray(o)) { o.forEach(x => walk(x, depth + 1)); return; }
-    const name = pick(o, /^(name|nome|titulo|title|descricao_curta|produto)$/i);
-    const img = pick(o, /^(image|images|imagem|imagens|foto|fotos|img|imgs|thumbnail|thumb|picture|pictures|gallery|galeria|midias|media|url_imagem|imagem_principal)$/i);
-    if (typeof name === 'string' && name.length > 2 && img) {
-      const urls = imgsFrom(img, base);
-      if (urls.length) {
-        const ref = pick(o, /^(ref|referencia|reference|sku|codigo|cod|code|mpn|productid|modelo)$/i);
-        const colors = listOf(pick(o, /^(cores|colors|cor|color|variacoes_cor)$/i));
-        const sizes = listOf(pick(o, /^(tamanhos|sizes|tamanho|size|grade|numeracao)$/i));
-        // variações (ex.: [{cor:'Preto', tamanho:'P', imagem:...}])
-        const vars = pick(o, /^(variacoes|variations|variants|skus|grade_itens|hasvariant)$/i);
-        if (Array.isArray(vars)) vars.forEach(v => { if (v && typeof v === 'object') { const c = pick(v, /^(cor|color|cores)$/i), t = pick(v, /^(tamanho|size|tam)$/i); if (typeof c === 'string') colors.push(c); if (typeof t === 'string') sizes.push(t); imgsFrom(pick(v, /^(image|imagem|foto|images|imagens)$/i), base, urls); } });
-        const desc = pick(o, /^(description|descricao|detalhes|resumo)$/i);
-        const off = o.offers ? (Array.isArray(o.offers) ? o.offers[0] : o.offers) : null;
-        const priceV = pick(o, /^(price|preco|valor|preco_venda|preco_varejo|lowprice|sale_price)$/i) ?? (off && (off.price ?? off.lowPrice));
-        const key = norm(name) + '|' + (ref || '') + '|' + urls[0];
-        if (!seen.has(key)) {
-          seen.add(key);
-          const info = parseInfo([{ text: stripPrice(name), size: 20, x: 0, y: 0 }]);
-          info.name = stripPrice(name).trim(); if (ref) info.ref = String(ref).trim();
-          info.colors = [...new Set([...info.colors, ...colors.map(c => c.trim())])].filter(Boolean);
-          info.sizes = [...new Set([...info.sizes, ...sizes.map(c => c.trim())])].filter(Boolean);
-          if (priceV != null && typeof priceV !== 'object') info.price = fmtPrice(typeof priceV === 'number' ? priceV : parsePrice(priceV)) || info.price;
-          if (typeof desc === 'string') info.desc = stripPrice(desc.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').slice(0, 260).trim();
-          if (!info.colors.length || !info.sizes.length) { const extra = parseInfo((info.desc || '').split(/(?<=[.;])\s+|\n/).map((t, i) => ({ text: t, size: 10, x: 0, y: i * 100 }))); if (!info.colors.length) info.colors = extra.colors; if (!info.sizes.length) info.sizes = extra.sizes; if (!info.ref) info.ref = extra.ref; }
-          found.push({ info, urls: urls.slice(0, 6) });
-        }
-        return;
-      }
-    }
-    for (const k in o) if (!/^(price|preco|valor|offers|oferta)/i.test(k)) walk(o[k], depth + 1);
-  };
-  walk(root, 0); return found;
-}
-const BLOCK = /^(DIV|P|LI|UL|OL|H[1-6]|SECTION|ARTICLE|HEADER|FOOTER|TR|TD|TH|TABLE|DL|DT|DD|FIGURE|FIGCAPTION|BR|HR|FORM|NAV|MAIN|ASIDE)$/;
-function textLines(root) {
-  const out = []; let cur = '', curSize = 12;
-  const flush = () => { const t = cur.replace(/\s+/g, ' ').trim(); if (t) out.push({ text: t, size: curSize, x: 0, y: out.length * 100 }); cur = ''; curSize = 12; };
-  const walk = (n, sz) => {
-    for (const c of n.childNodes) {
-      if (c.nodeType === 3) { if (c.textContent.trim()) { cur += c.textContent; curSize = Math.max(curSize, sz); } else cur += ' '; }
-      else if (c.nodeType === 1) {
-        const tag = c.tagName.toUpperCase();
-        if (/^(SCRIPT|STYLE|NOSCRIPT|SVG|BUTTON|SELECT|TEMPLATE|IFRAME|INPUT)$/.test(tag)) continue;
-        const nsz = /^H[1-6]$/.test(tag) ? 30 - (+tag[1]) * 3 : /^(STRONG|B)$/.test(tag) || /(nome|name|titulo|title)/i.test(c.getAttribute('class') || '') ? Math.max(sz, 14) : sz;
-        const blk = BLOCK.test(tag); if (blk) flush(); walk(c, nsz); if (blk) flush();
-      }
-    }
-  };
-  walk(root, 12); flush(); return out;
-}
-function imgSrc(im, base) {
-  const best = ss => ss && ss.split(',').map(s => s.trim().split(/\s+/)).sort((a, b) => parseFloat(b[1] || 0) - parseFloat(a[1] || 0))[0]?.[0];
-  const u = best(im.getAttribute('data-srcset') || im.getAttribute('srcset')) || im.getAttribute('data-zoom-image') || im.getAttribute('data-large') || im.getAttribute('data-src') || im.getAttribute('data-lazy-src') || im.getAttribute('data-original') || im.getAttribute('src');
-  if (!u || IMG_BAD.test(u)) return null;
-  const w = +im.getAttribute('width') || 0, h = +im.getAttribute('height') || 0; if ((w && w < 120) || (h && h < 120)) return null;
-  return absUrl(u, base);
-}
-function parseHtml(doc, base) {
-  // 1) dados estruturados (JSON-LD) e JSON embutido na página
-  let json = [];
-  $$('script[type="application/ld+json"], script[type="application/json"], script#__NEXT_DATA__, script#__NUXT_DATA__', doc).forEach(s => { try { json.push(...productsFromJson(JSON.parse(s.textContent), base)); } catch { } });
-  $$('script:not([src])', doc).forEach(s => {
-    const t = s.textContent; if (t.length < 200 || !/(produto|product|imagem|image)/i.test(t)) return;
-    const m = t.match(/=\s*(\{[\s\S]*\}|\[[\s\S]*\])\s*;?\s*$/); if (!m) return;
-    try { json.push(...productsFromJson(JSON.parse(m[1]), base)); } catch { }
-  });
-  // 2) blocos de produto no HTML
-  const groups = new Map();
-  $$('img', doc).forEach(im => {
-    const u = imgSrc(im, base); if (!u) return;
-    let box = im.closest('[class*=produt],[class*=product],[class*=item],[class*=card],[class*=catalog],article,li,tr');
-    if (!box) box = im.parentElement?.parentElement || im.parentElement || doc.body;
-    if (!groups.has(box)) groups.set(box, { urls: [], alt: im.getAttribute('alt') || im.getAttribute('title') || '' });
-    const g = groups.get(box); if (!g.urls.includes(u)) g.urls.push(u);
-  });
-  let dom = [...groups].filter(([box]) => box !== doc.body && box !== doc.documentElement).map(([box, g]) => {
-    const info = parseInfo(textLines(box));
-    if (!info.name && g.alt) info.name = stripPrice(g.alt);
-    return { info, urls: g.urls.slice(0, 6) };
-  });
-  if (!dom.length) { const og = $$('meta[property="og:image"]', doc).map(m => absUrl(m.content, base)).filter(Boolean); if (og.length) dom = [{ info: parseInfo([{ text: doc.title || '', size: 20, x: 0, y: 0 }]), urls: og }]; }
-  const score = l => l.filter(i => i.info.ref || i.info.colors.length || i.info.sizes.length).length * 2 + l.length;
-  return score(json) >= score(dom) ? json : dom;
-}
 
 async function importPhotos(files) {
   prog.open('Importando fotos…');
@@ -1172,18 +1035,99 @@ async function bannerFile(p, tpl, fmt) { const c = document.createElement('canva
 function download(blob, name) { const u = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 8000); }
 const canShareFiles = files => { try { return !!(navigator.canShare && navigator.canShare({ files })); } catch { return false; } };
 $('#dlBtn').addEventListener('click', async () => { const p = cur(); if (!p) return toast('Importe um catálogo primeiro'); const f = await bannerFile(p, S.tpl, S.fmt); download(f, f.name); toast('Banner baixado'); });
-$('#shareBtn').addEventListener('click', async () => {
+/* ---------- Compartilhar: WhatsApp (status e conversa), Instagram (stories e feed) ---------- */
+const isMobile = () => /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
+const isIOS = () => /iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
+let shareFiles = null, shareSeq = 0;
+function captionFor(p, withPrice) {
+  const b = S.brand, L = [];
+  L.push('✨ ' + p.name);
+  if (p.ref) L.push('Ref. ' + p.ref);
+  if (p.colors?.length) L.push('Cores: ' + p.colors.join(', '));
+  if (p.sizes?.length) L.push('Tamanhos: ' + p.sizes.join(', '));
+  const pr = fmtPrice(parsePrice(p.price)); if (withPrice && pr) L.push('💰 R$ ' + pr);
+  const end = [];
+  if (b.cta) end.push(b.cta);
+  if (b.whats) end.push('📲 WhatsApp ' + b.whats.trim());
+  if (b.insta) end.push('📷 @' + b.insta.trim().replace(/^@/, ''));
+  return (L.join('\n') + (end.length ? '\n\n' + end.join('\n') : '')).trim();
+}
+async function openShare() {
   const p = cur(); if (!p) return toast('Importe um catálogo primeiro');
-  const f = await bannerFile(p, S.tpl, S.fmt);
-  if (canShareFiles([f])) { try { await navigator.share({ files: [f], title: p.name }); } catch (e) { if (e.name !== 'AbortError') toast('Não foi possível compartilhar'); } return; }
-  try { const c = document.createElement('canvas'); await renderTo(c, p, S.tpl, S.fmt); const png = await canvasToBlob(c, 'image/png'); await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]); toast('Imagem copiada! Cole no WhatsApp Web ou no Instagram.'); }
-  catch { download(f, f.name); toast('Banner baixado'); }
-});
+  const seq = ++shareSeq; shareFiles = null;
+  $$('.sopt').forEach(b => b.setAttribute('aria-disabled', 'true'));
+  $('#shareTip').hidden = true; $('#shareState').textContent = 'Preparando as imagens…';
+  $('#captPrice').checked = !!S.show.price; $('#capt').value = captionFor(p, S.show.price);
+  $('#shareOv').classList.add('on');
+  // as imagens são geradas antes do toque, para o celular abrir o compartilhamento na hora
+  const story = await bannerFile(p, S.tpl, 'story');
+  const portrait = await bannerFile(p, S.tpl, 'portrait');
+  const current = S.fmt === 'story' ? story : S.fmt === 'portrait' ? portrait : await bannerFile(p, S.tpl, S.fmt);
+  if (seq !== shareSeq) return;
+  shareFiles = { story, portrait, current };
+  $$('.sopt').forEach(b => b.setAttribute('aria-disabled', 'false'));
+  $('#shareState').textContent = canShareFiles([story]) ? 'Escolha onde publicar.' : 'Neste computador o banner é copiado ou baixado. Para postar no status ou nos Stories, use o sistema no celular.';
+}
+function closeShare() { $('#shareOv').classList.remove('on'); shareSeq++; }
+const TIPS = {
+  'wa-status': ['Status do WhatsApp', isIOS() ? 'No menu que abriu, toque em WhatsApp e depois em “Meu status”.' : 'No menu que abriu, toque em WhatsApp e escolha “Meu status” no topo da lista.'],
+  'wa-chat': ['WhatsApp', 'Toque em WhatsApp e escolha a conversa ou o grupo. A legenda vai junto; se não aparecer, cole (ela foi copiada).'],
+  'ig-story': ['Instagram Stories', 'Toque em Instagram e escolha “Stories”. A legenda foi copiada, se quiser colar.'],
+  'ig-feed': ['Instagram Feed', 'Toque em Instagram e escolha “Feed”. Na tela da legenda, toque e segure para colar.'],
+  'other': ['Outros apps', 'Escolha o app no menu que abriu.']
+};
+function showTip(kind, extra) { const t = TIPS[kind]; const el = $('#shareTip'); el.innerHTML = `<b>${esc(t[0])}</b>${esc(extra || t[1])}`; el.hidden = false; }
+function copyText(t) { try { return navigator.clipboard.writeText(t).then(() => true, () => false); } catch { return Promise.resolve(false); } }
+function copyImage(file) {
+  try {
+    const png = (async () => { const bm = await createImageBitmap(file); const c = document.createElement('canvas'); c.width = bm.width; c.height = bm.height; c.getContext('2d').drawImage(bm, 0, 0); return canvasToBlob(c, 'image/png'); })();
+    return navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]).then(() => true, () => false);
+  } catch { return Promise.resolve(false); }
+}
+function doShare(kind) {
+  if (!shareFiles) return;
+  const p = cur(), caption = $('#capt').value.trim();
+  const f = (kind === 'wa-status' || kind === 'ig-story') ? shareFiles.story : kind === 'ig-feed' ? shareFiles.portrait : shareFiles.current;
+  if (canShareFiles([f])) {
+    // tudo é disparado no mesmo toque (exigência do iPhone e do Android)
+    if (kind !== 'wa-status') copyText(caption);
+    const data = { files: [f] };
+    if ((kind === 'wa-chat' || kind === 'other') && caption) data.text = caption;
+    showTip(kind);
+    navigator.share(data).then(() => { toast('Pronto! Banner compartilhado.'); }).catch(e => {
+      if (e.name === 'AbortError') return;
+      if (data.text) return navigator.share({ files: [f] }).catch(() => toast('Não foi possível compartilhar. Use “Baixar imagem”.'));
+      toast('Não foi possível compartilhar. Use “Baixar imagem”.');
+    });
+    return;
+  }
+  // computador ou navegador sem compartilhamento de arquivos
+  if (kind === 'wa-chat') {
+    const w = window.open('https://web.whatsapp.com/', '_blank', 'noopener');
+    copyImage(f).then(ok => {
+      if (ok) showTip(kind, 'A imagem foi copiada. No WhatsApp Web, abra a conversa, cole com Ctrl+V e escreva ou cole a legenda (botão “Copiar legenda”).');
+      else { download(f, f.name); showTip(kind, 'A imagem foi baixada. No WhatsApp Web, abra a conversa e anexe o arquivo baixado.'); }
+    });
+    if (!w) toast('Abra o WhatsApp Web em outra aba.');
+    return;
+  }
+  download(f, f.name); copyText(caption);
+  if (kind === 'wa-status' || kind === 'ig-story') showTip(kind, (isMobile() ? 'Este navegador não permite compartilhar direto. A imagem foi salva: abra o ' + (kind === 'wa-status' ? 'WhatsApp, vá em Atualizações > Meu status' : 'Instagram, toque em + > Story') + ' e escolha a imagem na galeria.' : 'A imagem vertical foi baixada. Status e Stories são postados pelo celular: envie a imagem para o seu celular ou abra este sistema nele.'));
+  else if (kind === 'ig-feed') showTip(kind, 'A imagem foi baixada e a legenda copiada. No instagram.com, toque em “Criar”, envie a imagem e cole a legenda.');
+  else showTip(kind, 'A imagem foi baixada e a legenda copiada.');
+}
+$('#shareBtn').addEventListener('click', openShare);
+$('#shareX').addEventListener('click', closeShare);
+$('#shareOv').addEventListener('click', e => { if (e.target.id === 'shareOv') closeShare(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('#shareOv').classList.contains('on')) closeShare(); });
+$$('.sopt').forEach(b => b.addEventListener('click', () => doShare(b.dataset.s)));
+$('#captPrice').addEventListener('change', e => { const p = cur(); if (p) $('#capt').value = captionFor(p, e.target.checked); });
+$('#captCopy').addEventListener('click', async () => { toast(await copyText($('#capt').value) ? 'Legenda copiada' : 'Selecione o texto e copie manualmente'); });
 
 /* lote */
 let batchFiles = [];
 $('#batchBtn').addEventListener('click', () => {
-  batchFiles = [];
+  batchFiles = []; resetBatchShare();
   $('#bTpl').innerHTML = TEMPLATES.map(t => `<option value="${t.id}"${t.id === S.tpl ? ' selected' : ''}>${esc(t.name)}</option>`).join('');
   $('#bFmt').value = S.fmt; $('#batchBar').style.width = '0';
   $('#batchS').textContent = `${S.sel.size} produto(s) selecionado(s).`;
@@ -1191,7 +1135,7 @@ $('#batchBtn').addEventListener('click', () => {
   $('#batchOv').classList.add('on');
 });
 $('#batchClose').addEventListener('click', () => $('#batchOv').classList.remove('on'));
-['bTpl', 'bFmt'].forEach(id => $('#' + id).addEventListener('change', () => { batchFiles = []; $('#batchBar').style.width = '0'; }));
+['bTpl', 'bFmt'].forEach(id => $('#' + id).addEventListener('change', () => { batchFiles = []; $('#batchBar').style.width = '0'; resetBatchShare(); }));
 async function buildBatch() {
   if (batchFiles.length) return batchFiles;
   const tpl = $('#bTpl').value, fmt = $('#bFmt').value, list = S.products.filter(p => S.sel.has(p.id));
@@ -1206,10 +1150,141 @@ $('#batchZip').addEventListener('click', async () => {
   const z = new JSZip(); const used = new Set(); files.forEach(f => { let n = f.name, i = 2; while (used.has(n)) n = f.name.replace('.jpg', `-${i++}.jpg`); used.add(n); z.file(n, f); });
   const blob = await z.generateAsync({ type: 'blob' }); download(blob, `banners-${slug(S.catalogs.find(c => c.id === S.catId)?.name || 'catalogo')}.zip`); toast('ZIP baixado');
 });
+let shareQueue = null;
+const resetBatchShare = () => { shareQueue = null; $('#batchShare').textContent = 'Compartilhar no WhatsApp / Instagram'; };
 $('#batchShare').addEventListener('click', async () => {
-  const files = await buildBatch();
-  for (let i = 0; i < files.length; i += 10) { const part = files.slice(i, i + 10); try { await navigator.share({ files: part }); } catch (e) { if (e.name === 'AbortError') break; toast('Não foi possível compartilhar'); break; } }
+  // 1º toque: gera os banners; 2º toque: abre o compartilhamento (o celular exige o toque na hora)
+  if (!shareQueue) { shareQueue = (await buildBatch()).slice(); $('#batchShare').textContent = 'Tocar para compartilhar'; toast('Banners prontos. Toque em “Tocar para compartilhar”.'); return; }
+  const part = shareQueue.slice(0, 10);
+  toast('No menu, escolha WhatsApp (conversa ou “Meu status”) ou Instagram.');
+  navigator.share({ files: part }).then(() => {
+    shareQueue = shareQueue.slice(10);
+    if (shareQueue.length) { $('#batchShare').textContent = `Compartilhar os próximos ${Math.min(10, shareQueue.length)}`; toast(`Faltam ${shareQueue.length}. Toque de novo para continuar.`); }
+    else { resetBatchShare(); toast('Pronto! Banners compartilhados.'); }
+  }).catch(e => { if (e.name !== 'AbortError') toast('Não foi possível compartilhar'); });
 });
+
+/* ================= Backup ================= */
+const BK_VERSION = 1;
+function bkLinkUpdate() {
+  const v = $('#bkUrl').value.trim();
+  $('#bkLink').value = /^https?:\/\//i.test(v) ? location.origin + location.pathname + '?backup=' + encodeURIComponent(v) : '';
+}
+$('#bkUrl').addEventListener('input', bkLinkUpdate);
+$('#bkCopy').addEventListener('click', async () => { const v = $('#bkLink').value; if (!v) return toast('Cole primeiro o endereço do arquivo de backup'); toast(await copyText(v) ? 'Link copiado' : 'Selecione o link e copie'); });
+$('#bkNew').addEventListener('click', async () => {
+  await loadCatalogs();
+  if (!S.catalogs.length) return toast('Ainda não há catálogos para salvar.');
+  $('#bkList').innerHTML = S.catalogs.map(c => `<label style="display:flex;gap:10px;align-items:center;min-height:44px;cursor:pointer"><input type="checkbox" value="${esc(c.id)}" checked style="width:20px;height:20px;accent-color:var(--wine)"><span><b style="font-weight:600">${esc(c.name)}</b> <span class="hint">· ${c.count} produtos</span></span></label>`).join('');
+  $('#bkBrand').checked = false;
+  $('#bkOv').classList.add('on');
+});
+$('#bkCancel').addEventListener('click', () => $('#bkOv').classList.remove('on'));
+$('#bkGo').addEventListener('click', () => {
+  const ids = $$('#bkList input:checked').map(i => i.value);
+  if (!ids.length) return toast('Marque pelo menos um catálogo');
+  $('#bkOv').classList.remove('on');
+  exportBackup(ids, $('#bkBrand').checked).catch(e => { console.error(e); prog.finish('Não foi possível criar o backup', e.message); });
+});
+async function exportBackup(ids, withBrand) {
+  if (!window.JSZip) throw new Error('O compactador não carregou. Verifique a internet.');
+  prog.open('Criando backup…', 'Juntando catálogos, fotos e informações');
+  const zip = new JSZip(), cats = [], prods = [], imgs = [], seen = new Set();
+  const addImg = async id => {
+    if (!id || seen.has(id)) return; seen.add(id);
+    const r = await DB.get('images', id); if (!r) return;
+    const file = `images/${id}.jpg`; zip.file(file, r.blob, { compression: 'STORE' }); imgs.push({ id, w: r.w, h: r.h, file });
+  };
+  let k = 0;
+  for (const id of ids) {
+    const c = await DB.get('catalogs', id); if (!c) continue;
+    const ps = (await DB.byCatalog(id)).sort((a, b) => a.order - b.order);
+    for (const p of ps) { for (const im of p.images) await addImg(im); prods.push(p); }
+    await addImg(c.cover); cats.push({ ...c, count: ps.length });
+    prog.log(`${c.name}: ${ps.length} produtos`); prog.set(40 * ++k / ids.length);
+  }
+  const m = { app: 'excelencia-studio', type: 'backup', version: BK_VERSION, created: Date.now(), catalogs: cats, products: prods, images: imgs };
+  if (withBrand) { const b = { ...S.brand, proxy: '' }; if (b.logo) await addImg(b.logo); m.brand = b; }
+  zip.file('manifest.json', JSON.stringify(m), { compression: 'DEFLATE' });
+  $('#progS').textContent = 'Compactando o arquivo…';
+  const blob = await zip.generateAsync({ type: 'blob', compression: 'STORE', mimeType: 'application/zip' }, meta => prog.set(40 + meta.percent * 0.6));
+  const d = new Date(), stamp = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const name = `backup-excelencia-${cats.length === 1 ? slug(cats[0].name) : cats.length + '-catalogos'}-${stamp}.zip`;
+  const file = new File([blob], name, { type: 'application/zip' });
+  const mb = (blob.size / 1048576).toFixed(1).replace('.', ',');
+  const acts = [{ label: 'Fechar', ghost: true }];
+  if (canShareFiles([file])) acts.push({ label: 'Enviar', ghost: true, keep: true, fn: () => navigator.share({ files: [file] }).catch(() => { }) });
+  acts.push({ label: 'Baixar backup', keep: true, fn: () => { download(file, name); toast('Backup baixado'); } });
+  prog.log(`${prods.length} produtos e ${imgs.length} fotos no arquivo (${mb} MB).`, 'k');
+  prog.finish('Backup pronto!', `${cats.length} catálogo(s), ${prods.length} produtos · ${mb} MB. Envie o arquivo para as revendedoras (WhatsApp como documento, e-mail ou Drive) ou publique no site.`, acts);
+}
+const str = v => typeof v === 'string' ? v.slice(0, 500) : v == null ? '' : String(v).slice(0, 500);
+const strList = v => Array.isArray(v) ? v.map(str).filter(Boolean).slice(0, 40) : [];
+async function importBackup(buf, source = '') {
+  if (!window.JSZip) throw new Error('O compactador não carregou. Verifique a internet.');
+  let zip; try { zip = await JSZip.loadAsync(buf); } catch { throw new Error('Este arquivo não é um backup do Excelência Studio.'); }
+  const mf = zip.file('manifest.json'); if (!mf) throw new Error('Este arquivo não é um backup do Excelência Studio.');
+  let m; try { m = JSON.parse(await mf.async('string')); } catch { throw new Error('O backup está danificado.'); }
+  if (m.app !== 'excelencia-studio' || !Array.isArray(m.catalogs) || !Array.isArray(m.products)) throw new Error('Este arquivo não é um backup do Excelência Studio.');
+  if (m.version > BK_VERSION) prog.log('Backup feito numa versão mais nova do sistema; alguns detalhes podem não aparecer.');
+  if (source) { const logRec = await DB.get('settings', 'backups'); const prev = logRec?.map?.[source]; if (prev && prev === m.created) return { same: true, cats: m.catalogs.length }; }
+  const catIds = new Set(m.catalogs.map(c => str(c.id)).filter(Boolean)); let updated = 0;
+  for (const id of catIds) if (await DB.get('catalogs', id)) { await deleteCatalog(id); updated++; }
+  $('#progS').textContent = 'Guardando as fotos no aparelho…';
+  const imgs = Array.isArray(m.images) ? m.images : []; let i = 0;
+  for (const im of imgs) {
+    const f = im && typeof im.file === 'string' && zip.file(im.file); i++;
+    if (!f) continue;
+    const blob = await f.async('blob'); const id = str(im.id);
+    await DB.put('images', { id, blob: new Blob([blob], { type: 'image/jpeg' }), w: +im.w || 0, h: +im.h || 0 }); imgCache.delete(id);
+    if (i % 5 === 0) { prog.set(10 + 75 * i / imgs.length); await sleep(0); }
+  }
+  $('#progS').textContent = 'Guardando os produtos…';
+  let n = 0;
+  for (const p of m.products) {
+    if (!p || !catIds.has(str(p.catalogId))) continue;
+    const images = strList(p.images); if (!images.length) continue;
+    const crop = p.crop && typeof p.crop === 'object' ? { z: +p.crop.z || 1, x: isFinite(+p.crop.x) ? +p.crop.x : 0.5, y: isFinite(+p.crop.y) ? +p.crop.y : 0.35 } : { z: 1, x: 0.5, y: 0.35 };
+    await DB.put('products', { id: str(p.id) || uid(), catalogId: str(p.catalogId), order: +p.order || n, page: +p.page || null, name: str(p.name), ref: str(p.ref), colors: strList(p.colors), sizes: strList(p.sizes), desc: str(p.desc), price: str(p.price), priceOrig: str(p.priceOrig), images, main: images.includes(str(p.main)) ? str(p.main) : images[0], crop, tag: str(p.tag) });
+    n++;
+  }
+  const counts = {}; m.products.forEach(p => { const c = str(p?.catalogId); counts[c] = (counts[c] || 0) + 1; });
+  for (const c of m.catalogs) { const id = str(c.id); if (!id) continue; await DB.put('catalogs', { id, name: str(c.name) || 'Catálogo', url: str(c.url), pdf: str(c.pdf), source: 'backup', created: +c.created || Date.now(), restored: Date.now(), count: counts[id] || 0, cover: str(c.cover) || null }); }
+  let brandMsg = '';
+  if (m.brand && typeof m.brand === 'object') {
+    if (!S.brand.store && !S.brand.logo) { for (const k of ['store', 'whats', 'insta', 'cta', 'tag', 'color', 'logo']) if (m.brand[k]) S.brand[k] = str(m.brand[k]); await saveBrand(); fillBrand(); brandMsg = ' A marca do backup foi aplicada.'; }
+    else brandMsg = ' Sua marca foi mantida.';
+  }
+  if (source) { const logRec = (await DB.get('settings', 'backups')) || { key: 'backups', map: {} }; logRec.map = logRec.map || {}; logRec.map[source] = m.created; await DB.put('settings', logRec); }
+  const first = m.catalogs.find(c => counts[str(c.id)]); if (first) await openCatalog(str(first.id));
+  return { cats: m.catalogs.length, prods: n, updated, brandMsg, created: m.created };
+}
+function backupDone(r) {
+  if (r.same) { prog.finish('Catálogos já atualizados', 'Você já tem a versão mais recente deste backup.', [{ label: 'Ver produtos', fn: () => go('products') }]); return; }
+  const when = r.created ? ' Backup de ' + new Date(r.created).toLocaleDateString('pt-BR') + '.' : '';
+  prog.log(`${r.prods} produtos restaurados.`, 'k');
+  prog.finish('Backup restaurado!', `${r.cats} catálogo(s) e ${r.prods} produtos prontos para gerar banners.${r.updated ? ' ' + r.updated + ' catálogo(s) existente(s) foram atualizados.' : ''}${when}${r.brandMsg || ''}`, [{ label: 'Ver produtos', fn: () => go('products') }]);
+}
+$('#bkIn').addEventListener('change', async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  prog.open('Restaurando backup…', 'Lendo o arquivo');
+  try { backupDone(await importBackup(await f.arrayBuffer())); } catch (err) { console.error(err); prog.log(err.message, 'e'); prog.finish('Não foi possível restaurar', err.message); }
+});
+async function importBackupUrl(url) {
+  prog.open('Recebendo os catálogos…', 'Baixando o backup enviado pela loja');
+  try {
+    const r = await fetchAny(url, (m, c) => prog.log(m, c), { expect: 'zip', ms: 180000 });
+    prog.set(10); prog.log(`Backup baixado (${(r.buf.byteLength / 1048576).toFixed(1).replace('.', ',')} MB).`, 'k');
+    backupDone(await importBackup(r.buf, url));
+  } catch (err) {
+    console.error(err); prog.log(err.message, 'e');
+    prog.finish('Não foi possível baixar o backup', 'Baixe o arquivo pelo link e use “Restaurar backup” na aba Catálogos.', [
+      { label: 'Fechar', ghost: true },
+      { label: '1 · Baixar o arquivo', ghost: true, keep: true, fn: () => { const a = document.createElement('a'); a.href = url; a.target = '_blank'; a.rel = 'noopener'; a.download = ''; document.body.appendChild(a); a.click(); a.remove(); } },
+      { label: '2 · Selecionar o arquivo', fn: () => $('#bkIn').click() }
+    ]);
+  }
+}
 
 /* ================= Minha marca ================= */
 function fillBrand() {
@@ -1242,7 +1317,11 @@ if (matchMedia('(display-mode: standalone)').matches || navigator.standalone) $(
   if (!S.catId && S.catalogs[0]) await openCatalog(S.catalogs[0].id);
   fillBrand(); renderCatalogs(); loadFonts();
   // link recebido por parâmetro: index.html?catalogo=URL
-  const q = new URLSearchParams(location.search).get('catalogo') || new URLSearchParams(location.search).get('url');
-  if (q) { $('#urlIn').value = q; importUrl(q); }
+  const qs = new URLSearchParams(location.search);
+  const bk = qs.get('backup');
+  const q = qs.get('catalogo') || qs.get('url');
+  if (bk || q) history.replaceState(null, '', location.pathname);
+  if (bk) importBackupUrl(bk);
+  else if (q) { $('#urlIn').value = q; importUrl(q); }
 })();
 }
