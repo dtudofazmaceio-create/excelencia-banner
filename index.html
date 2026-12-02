@@ -207,7 +207,7 @@ code{background:var(--blush);padding:1px 6px;border-radius:6px;font-size:13px;ov
       <button data-view="editor"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M9 15l2-2.5 2 2 1.5-1.5L17 16M9 18.5h6"/><circle cx="10" cy="8" r="1.4"/></svg>Criar banner</button>
       <button data-view="brand"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.4 6.8 19.1l1-5.8L3.5 9.2l5.9-.9z"/></svg>Minha marca</button>
     </nav>
-    <div class="foot">Tudo fica salvo neste aparelho.<br>Os valores do catálogo nunca aparecem nos banners.</div>
+    <div class="foot">Tudo fica salvo neste aparelho.<br>O valor só aparece no banner se você ativar.</div>
   </aside>
 
   <main>
@@ -302,6 +302,16 @@ code{background:var(--blush);padding:1px 6px;border-radius:6px;font-size:13px;ov
               <label><input type="checkbox" data-o="tag">Selo</label>
               <label><input type="checkbox" data-o="contact">Meu contato</label>
             </div>
+          </div>
+          <div class="card">
+            <h3>Valor</h3>
+            <label class="ckrow" style="display:flex;gap:10px;align-items:center;min-height:44px;font-weight:600;cursor:pointer"><input type="checkbox" data-o="price">Mostrar o valor no banner</label>
+            <label class="f" for="fPrice">Valor deste produto (R$)</label>
+            <div class="row"><input class="inp grow" id="fPrice" data-f="price" inputmode="decimal" placeholder="0,00"><button class="btn ghost sm" id="priceReset" type="button">Voltar ao do catálogo</button></div>
+            <p class="hint" id="priceHint"></p>
+            <label class="f" for="mkPct">Reajustar todos os produtos deste catálogo</label>
+            <div class="row"><input class="inp" id="mkPct" type="number" inputmode="decimal" step="any" placeholder="Ex.: 80" style="max-width:120px"><span class="hint" style="margin:0;flex:1 1 120px">% sobre o valor do catálogo</span><button class="btn sm" id="mkApply" type="button">Aplicar</button></div>
+            <p class="hint">Use 0% para voltar todos ao valor original do catálogo.</p>
           </div>
           <details class="card" open>
             <summary>Textos do produto</summary>

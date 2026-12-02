@@ -46,7 +46,7 @@ const DB = {
 
 /* ================= Estado ================= */
 const DEF_BRAND = { store: '', whats: '', insta: '', cta: 'Peça já o seu pelo WhatsApp', tag: 'Novidade', color: '#5b1a2c', logo: null, proxy: '' };
-const DEF_SHOW = { name: true, ref: true, colors: true, sizes: true, thumbs: true, desc: false, tag: true, contact: true };
+const DEF_SHOW = { name: true, ref: true, colors: true, sizes: true, thumbs: true, desc: false, tag: true, contact: true, price: false };
 const S = { brand: { ...DEF_BRAND }, show: { ...DEF_SHOW }, tpl: 'elegance', fmt: 'story', catalogs: [], catId: null, products: [], sel: new Set(), idx: 0, q: '' };
 async function savePrefs() { await DB.put('settings', { key: 'prefs', tpl: S.tpl, fmt: S.fmt, show: S.show, catId: S.catId }); }
 async function saveBrand() { await DB.put('settings', { key: 'brand', ...S.brand }); }
@@ -233,7 +233,7 @@ async function saveItems(meta, items) {
   let n = 0;
   for (const s of saved) {
     if (!s) continue; const info = s.it.info;
-    const p = { id: uid(), catalogId: cat.id, order: n++, page: s.it.page || null, name: info.name || `Produto ${n}`, ref: info.ref || '', colors: info.colors || [], sizes: info.sizes || [], desc: info.desc || '', images: s.ids, main: s.ids[0], crop: { z: 1, x: 0.5, y: 0.35 }, tag: '' };
+    const p = { id: uid(), catalogId: cat.id, order: n++, page: s.it.page || null, name: info.name || `Produto ${n}`, ref: info.ref || '', colors: info.colors || [], sizes: info.sizes || [], desc: info.desc || '', price: info.price || '', priceOrig: info.price || '', images: s.ids, main: s.ids[0], crop: { z: 1, x: 0.5, y: 0.35 }, tag: '' };
     if (!cat.cover) cat.cover = s.ids[0];
     await DB.put('products', p);
   }
@@ -351,13 +351,18 @@ function sizeTokens(t) {
   if (toks.length && toks.every(x => SIZE_TOKEN.test(x))) return toks.map(x => x === 'unico' ? 'Único' : x.toUpperCase());
   return null;
 }
+const parsePrice = v => { if (v == null || v === '') return null; let t = String(v).replace(/[^\d.,]/g, ''); if (!t) return null; if (t.includes(',')) t = t.replace(/\./g, '').replace(',', '.'); else if ((t.match(/\./g) || []).length > 1 || /\.\d{3}$/.test(t)) t = t.replace(/\./g, ''); const n = parseFloat(t); return isFinite(n) && n > 0 ? n : null; };
+const fmtPrice = n => n == null ? '' : n.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const PRICE_RE = /R\$\s*(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:,\d{1,2})?)/gi;
 const stripPrice = t => t
   .replace(/(pre[cç]o|valor|unit[aá]rio|atacado|varejo|pix|cada)?\s*[:\-]?\s*R\$\s*[\d.]+(,\d{1,2})?/gi, '')
   .replace(/\b\d{1,3}(\.\d{3})*,\d{2}\b/g, '')
   .replace(/\s{2,}/g, ' ').replace(/^[\s:\-|•·]+|[\s:\-|•·]+$/g, '').trim();
 function parseInfo(lines) {
-  const out = { name: '', ref: '', colors: [], sizes: [], desc: '' }; const rest = []; let pending = null;
+  const out = { name: '', ref: '', colors: [], sizes: [], desc: '', price: '' }; const rest = []; let pending = null; const prices = [], loose = [];
   for (const L of lines) {
+    for (const m of String(L.text).matchAll(PRICE_RE)) prices.push({ v: m[1], pref: /(varejo|sugerido|revenda|venda|consumidor)/i.test(L.text) });
+    if (!/R\$/i.test(L.text)) { const m2 = String(L.text).match(/^\s*(?:pre[cç]o|valor)?\s*:?\s*(\d{1,3}(?:\.\d{3})*,\d{2})\s*$/i); if (m2) loose.push(m2[1]); }
     let t = stripPrice(L.text); if (!t || /^(pre[cç]o|valor|r\$)$/i.test(t)) continue;
     let m;
     if (pending) {
@@ -392,6 +397,7 @@ function parseInfo(lines) {
   out.desc = rest.map(l => l.text).join(' ').replace(/\s+/g, ' ').slice(0, 260).trim();
   const uniq = a => [...new Map(a.map(x => [norm(x), x.trim()])).values()].filter(Boolean);
   out.colors = uniq(out.colors.map(c => c.replace(/^\w/, ch => ch.toUpperCase()))); out.sizes = uniq(out.sizes);
+  const pp = prices.find(p => p.pref) || prices[0]; out.price = fmtPrice(parsePrice(pp ? pp.v : loose[0]));
   if (out.name === out.name.toUpperCase() && out.name.length > 3) out.name = out.name.toLowerCase().replace(/(^|\s)\S/g, c => c.toUpperCase());
   return out;
 }
@@ -473,6 +479,8 @@ function productsFromJson(root, base) {
         const vars = pick(o, /^(variacoes|variations|variants|skus|grade_itens|hasvariant)$/i);
         if (Array.isArray(vars)) vars.forEach(v => { if (v && typeof v === 'object') { const c = pick(v, /^(cor|color|cores)$/i), t = pick(v, /^(tamanho|size|tam)$/i); if (typeof c === 'string') colors.push(c); if (typeof t === 'string') sizes.push(t); imgsFrom(pick(v, /^(image|imagem|foto|images|imagens)$/i), base, urls); } });
         const desc = pick(o, /^(description|descricao|detalhes|resumo)$/i);
+        const off = o.offers ? (Array.isArray(o.offers) ? o.offers[0] : o.offers) : null;
+        const priceV = pick(o, /^(price|preco|valor|preco_venda|preco_varejo|lowprice|sale_price)$/i) ?? (off && (off.price ?? off.lowPrice));
         const key = norm(name) + '|' + (ref || '') + '|' + urls[0];
         if (!seen.has(key)) {
           seen.add(key);
@@ -480,6 +488,7 @@ function productsFromJson(root, base) {
           info.name = stripPrice(name).trim(); if (ref) info.ref = String(ref).trim();
           info.colors = [...new Set([...info.colors, ...colors.map(c => c.trim())])].filter(Boolean);
           info.sizes = [...new Set([...info.sizes, ...sizes.map(c => c.trim())])].filter(Boolean);
+          if (priceV != null && typeof priceV !== 'object') info.price = fmtPrice(typeof priceV === 'number' ? priceV : parsePrice(priceV)) || info.price;
           if (typeof desc === 'string') info.desc = stripPrice(desc.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').slice(0, 260).trim();
           if (!info.colors.length || !info.sizes.length) { const extra = parseInfo((info.desc || '').split(/(?<=[.;])\s+|\n/).map((t, i) => ({ text: t, size: 10, x: 0, y: i * 100 }))); if (!info.colors.length) info.colors = extra.colors; if (!info.sizes.length) info.sizes = extra.sizes; if (!info.ref) info.ref = extra.ref; }
           found.push({ info, urls: urls.slice(0, 6) });
@@ -615,7 +624,7 @@ async function renderProducts() {
   g.innerHTML = list.map(p => `<div class="pcard${S.sel.has(p.id) ? ' sel' : ''}" data-id="${esc(p.id)}">
     <div class="im" data-a="edit"><img alt="" loading="lazy" data-img="${esc(p.main)}"><span class="nimg">${p.images.length} foto${p.images.length > 1 ? 's' : ''}</span></div>
     <button class="ck" data-a="sel" aria-label="Selecionar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M5 12l5 5 9-10"/></svg></button>
-    <div class="bd"><b>${esc(p.name)}</b><small>${p.ref ? 'Ref. ' + esc(p.ref) : '&nbsp;'}${p.colors.length ? ' · ' + p.colors.length + ' cor' + (p.colors.length > 1 ? 'es' : '') : ''}</small>
+    <div class="bd"><b>${esc(p.name)}</b><small>${p.ref ? 'Ref. ' + esc(p.ref) : '&nbsp;'}${p.colors.length ? ' · ' + p.colors.length + ' cor' + (p.colors.length > 1 ? 'es' : '') : ''}${p.price ? ' · R$ ' + esc(p.price) : ''}</small>
     <div class="acts"><button class="btn sm" data-a="edit">Criar banner</button><button class="btn danger sm" data-a="del" aria-label="Remover produto" title="Remover">✕</button></div></div></div>`).join('') || '<div class="empty" style="grid-column:1/-1">Nada encontrado.</div>';
   $$('img[data-img]', g).forEach(async im => { im.src = await imgUrl(im.dataset.img); });
 }
@@ -741,6 +750,25 @@ function header(ctx, d, o) {
     }
   };
 }
+function priceB(ctx, d, o) {
+  if (!d.price) return null;
+  const size = o.size, small = size * 0.46, fam = o.fam || SANS, w = o.w || 700, padX = o.bg ? size * 0.45 : 0, H = o.bg ? size * 1.42 : size * 1.02;
+  return {
+    h: H, g: o.g, draw(y) {
+      ctx.save();
+      ctx.font = F(w, small, fam); const w1 = ctx.measureText('R$').width + small * 0.28;
+      ctx.font = F(w, size, fam); const w2 = ctx.measureText(d.price).width;
+      const bw = w1 + w2 + padX * 2; const x0 = o.align === 'center' ? o.x - bw / 2 : o.align === 'right' ? o.x - bw : o.x;
+      if (o.bg) { ctx.save(); if (o.shadow) { ctx.shadowColor = 'rgba(0,0,0,.3)'; ctx.shadowBlur = size * 0.3; } rr(ctx, x0, y, bw, H, o.radius ?? H / 2); ctx.fillStyle = o.bg; ctx.fill(); ctx.restore(); }
+      else if (o.shadow) { ctx.shadowColor = 'rgba(0,0,0,.45)'; ctx.shadowBlur = size * 0.3; }
+      const base = o.bg ? y + H / 2 + size * 0.35 : y + size * 0.86;
+      ctx.fillStyle = o.color; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+      ctx.font = F(w, small, fam); ctx.fillText('R$', x0 + padX, base - size * 0.36);
+      ctx.font = F(w, size, fam); ctx.fillText(d.price, x0 + padX + w1, base);
+      ctx.restore();
+    }
+  };
+}
 function contactLine(d) { const b = d.brand, p = []; if (b.whats) p.push('WhatsApp ' + b.whats.trim()); if (b.insta) p.push('@' + b.insta.trim().replace(/^@/, '')); return p.join('   ·   '); }
 function stack(blocks, y, dir = 'down', gap = 20) {
   const bs = blocks.filter(Boolean); const tot = bs.reduce((a, b, i) => a + b.h + (i ? (b.g ?? gap) : 0), 0);
@@ -778,6 +806,7 @@ function tElegance(ctx, d) {
     d.tag && T(ctx, d.tag, { x, maxW: mw, size: 26 * s, w: 600, color: gold, upper: true, sp: 6 * s, g: 34 * s }),
     d.name && T(ctx, d.name, { x, maxW: mw, size: (d.sq ? 70 : 86) * s, min: 44 * s, fam: SERIF, w: 600, color: '#fff', lines: 2, lh: 1.06, shadow: true, g: 16 * s }),
     d.ref && T(ctx, 'Ref. ' + d.ref, { x, maxW: mw, size: 27 * s, w: 500, color: gold, g: 12 * s }),
+    priceB(ctx, d, { x, size: (d.sq ? 44 : 52) * s, bg: gold, color: '#1a0f12', g: 20 * s }),
     (d.colors || d.sizes) && line(ctx, x, 110 * s, gold, 2 * s, 'left', 26 * s),
     d.colors && chips(ctx, d.colors, { x, maxW: mw, fs: 23 * s, dots: true, bg: 'rgba(255,255,255,.12)', border: 'rgba(255,255,255,.35)', color: '#fff', dotRing: 'rgba(255,255,255,.7)', g: 26 * s }),
     d.sizes && chips(ctx, d.sizes, { x, maxW: mw, fs: 23 * s, border: gold, color: gold, g: 14 * s }),
@@ -804,6 +833,7 @@ function tClean(ctx, d) {
       d.tag && T(ctx, d.tag, { x, maxW: mw, size: 20 * s, w: 600, color: muted, upper: true, sp: 4 * s, g: 40 * s }),
       d.name && T(ctx, d.name, { x, maxW: mw, size: 54 * s, min: 34 * s, fam: SERIF, w: 600, color: ink, lines: 3, lh: 1.08, g: 12 * s }),
       d.ref && T(ctx, 'Ref. ' + d.ref, { x, maxW: mw, size: 22 * s, w: 500, color: muted, g: 10 * s }),
+      priceB(ctx, d, { x, size: 40 * s, color: ink, g: 14 * s }),
       d.colors && chips(ctx, d.colors, { x, maxW: mw, fs: 19 * s, dots: true, bg: '#fff', border: '#e4d6d2', color: ink, rows: 3, g: 28 * s }),
       d.sizes && chips(ctx, d.sizes, { x, maxW: mw, fs: 19 * s, border: ink, color: ink, g: 12 * s }),
       d.thumbs && thumbs(ctx, d.refs, { x, size: 92 * s, max: 3, g: 24 * s }),
@@ -817,6 +847,7 @@ function tClean(ctx, d) {
     d.tag && T(ctx, d.tag, { x, maxW: mw, size: 22 * s, w: 600, color: muted, upper: true, sp: 5 * s, align: 'center' }),
     d.name && T(ctx, d.name, { x, maxW: mw, size: 66 * s, min: 40 * s, fam: SERIF, w: 600, color: ink, lines: 2, lh: 1.06, align: 'center', g: 14 * s }),
     d.ref && T(ctx, 'Ref. ' + d.ref, { x, maxW: mw, size: 24 * s, w: 500, color: muted, align: 'center', g: 10 * s }),
+    priceB(ctx, d, { x, size: 54 * s, color: ink, align: 'center', g: 14 * s }),
     d.colors && chips(ctx, d.colors, { x, maxW: mw, fs: 22 * s, dots: true, bg: '#fff', border: '#e4d6d2', color: ink, align: 'center', g: 26 * s }),
     d.sizes && chips(ctx, d.sizes, { x, maxW: mw, fs: 22 * s, border: ink, color: ink, align: 'center', g: 12 * s }),
     d.desc && T(ctx, d.desc, { x, maxW: mw, size: 23 * s, color: muted, lines: 2, lh: 1.35, align: 'center', g: 18 * s })
@@ -849,6 +880,7 @@ function tRomance(ctx, d) {
       script && T(ctx, d.tag, { x: cx, maxW: mw, size: 76 * s, fam: SCRIPT, color: '#8c3b4a', align: 'center', g: 26 * s }),
       d.name && T(ctx, d.name, { x: cx, maxW: mw, size: 50 * s, min: 32 * s, fam: SERIF, w: 600, color: wine, lines: 3, lh: 1.08, align: 'center', g: 8 * s }),
       d.ref && T(ctx, 'Ref. ' + d.ref, { x: cx, maxW: mw, size: 21 * s, w: 500, color: rose, align: 'center', g: 10 * s }),
+      priceB(ctx, d, { x: cx, size: 34 * s, bg: wine, color: '#fff', align: 'center', g: 16 * s }),
       d.colors && chips(ctx, d.colors, { x: cx, maxW: mw, fs: 18 * s, dots: true, bg: '#fff8f6', border: '#e3c3bc', color: wine, align: 'center', rows: 3, g: 24 * s }),
       d.sizes && chips(ctx, d.sizes, { x: cx, maxW: mw, fs: 18 * s, border: wine, color: wine, align: 'center', g: 10 * s }),
       d.thumbs && thumbs(ctx, d.refs, { x: cx, size: 80 * s, round: true, ring: '#fff', align: 'center', max: 4, g: 22 * s }),
@@ -861,6 +893,7 @@ function tRomance(ctx, d) {
   const info = [
     d.name && T(ctx, d.name, { x, maxW: mw, size: 62 * s, min: 38 * s, fam: SERIF, w: 600, color: wine, lines: 2, lh: 1.06, align: 'center' }),
     d.ref && T(ctx, 'Ref. ' + d.ref, { x, maxW: mw, size: 24 * s, w: 500, color: rose, align: 'center', g: 10 * s }),
+    priceB(ctx, d, { x, size: 44 * s, bg: wine, color: '#fff', align: 'center', g: 16 * s }),
     d.colors && chips(ctx, d.colors, { x, maxW: mw, fs: 22 * s, dots: true, bg: '#fff8f6', border: '#e3c3bc', color: wine, align: 'center', g: 24 * s }),
     d.sizes && chips(ctx, d.sizes, { x, maxW: mw, fs: 22 * s, border: wine, color: wine, align: 'center', g: 12 * s }),
     d.desc && T(ctx, d.desc, { x, maxW: mw, size: 23 * s, color: rose, lines: 2, lh: 1.35, align: 'center', g: 18 * s })
@@ -896,6 +929,7 @@ function tVitrine(ctx, d) {
       d.tag && T(ctx, d.tag, { x, maxW: mw, size: 19 * s, w: 700, color: acc, upper: true, sp: 4 * s, g: 34 * s }),
       d.name && T(ctx, d.name, { x, maxW: mw, size: 46 * s, min: 30 * s, fam: SERIF, w: 600, color: ink, lines: 3, lh: 1.08, g: 10 * s }),
       d.ref && T(ctx, 'Ref. ' + d.ref, { x, maxW: mw, size: 20 * s, w: 500, color: muted, g: 8 * s }),
+      priceB(ctx, d, { x, size: 38 * s, color: acc, g: 12 * s }),
       grid,
       showChips && chips(ctx, d.colors, { x, maxW: mw, fs: 18 * s, dots: true, bg: '#fff', border: '#e2d4cf', color: ink, rows: 3, g: 22 * s }),
       d.sizes && chips(ctx, d.sizes, { x, maxW: mw, fs: 18 * s, bg: acc, color: '#fff', g: 18 * s }),
@@ -911,6 +945,7 @@ function tVitrine(ctx, d) {
     d.tag && T(ctx, d.tag, { x, maxW: mw, size: 22 * s, w: 700, color: acc, upper: true, sp: 5 * s }),
     d.name && T(ctx, d.name, { x, maxW: mw, size: 60 * s, min: 38 * s, fam: SERIF, w: 600, color: ink, lines: 2, lh: 1.06, g: 10 * s }),
     d.ref && T(ctx, 'Ref. ' + d.ref, { x, maxW: mw, size: 24 * s, w: 500, color: muted, g: 8 * s }),
+    priceB(ctx, d, { x, size: 52 * s, color: acc, g: 12 * s }),
     showChips && chips(ctx, d.colors, { x, maxW: mw, fs: 22 * s, dots: true, bg: '#fff', border: '#e2d4cf', color: ink, g: 22 * s }),
     d.sizes && chips(ctx, d.sizes, { x, maxW: mw, fs: 22 * s, bg: acc, color: '#fff', g: 16 * s }),
     d.desc && T(ctx, d.desc, { x, maxW: mw, size: 22 * s, color: muted, lines: 2, lh: 1.35, g: 16 * s })
@@ -937,6 +972,7 @@ function tLaunch(ctx, d) {
   const info = [
     d.name && T(ctx, d.name, { x, maxW: mw, size: (d.sq ? 58 : 72) * s, min: 38 * s, w: 800, color: fg, lines: 2, lh: 1.04, upper: true }),
     d.ref && T(ctx, 'Ref. ' + d.ref, { x, maxW: mw, size: 26 * s, w: 600, color: soft, g: 12 * s }),
+    priceB(ctx, d, { x, size: (d.sq ? 54 : 64) * s, w: 800, color: fg, g: 14 * s }),
     d.colors && chips(ctx, d.colors, { x, maxW: mw, fs: 22 * s, dots: true, bg: dark ? 'rgba(255,255,255,.14)' : 'rgba(0,0,0,.08)', border: dark ? 'rgba(255,255,255,.4)' : 'rgba(0,0,0,.25)', color: fg, dotRing: dark ? 'rgba(255,255,255,.8)' : 'rgba(0,0,0,.3)', g: 24 * s }),
     d.sizes && chips(ctx, d.sizes, { x, maxW: mw, fs: 22 * s, border: fg, color: fg, g: 12 * s }),
     d.desc && T(ctx, d.desc, { x, maxW: mw, size: 22 * s, color: soft, lines: 2, lh: 1.35, g: 16 * s })
@@ -981,6 +1017,7 @@ function tEditorial(ctx, d) {
       d.tag && T(ctx, d.tag, { x, maxW: mw, size: 19 * s, w: 700, color: gold, upper: true, sp: 4 * s, g: 40 * s }),
       d.name && T(ctx, d.name, { x, maxW: mw, size: 52 * s, min: 32 * s, fam: SERIF, w: 600, color: '#fff', lines: 3, lh: 1.06, g: 12 * s }),
       d.ref && T(ctx, 'Ref. ' + d.ref, { x, maxW: mw, size: 20 * s, w: 500, color: soft, g: 10 * s }),
+      priceB(ctx, d, { x, size: 38 * s, color: gold, g: 14 * s }),
       line(ctx, x, 80 * s, gold, 2 * s, 'left', 26 * s),
       cols(x, mw, 21 * s),
       d.thumbs && thumbs(ctx, d.refs, { x, size: 84 * s, round: true, ring: '#fff', max: 3, g: 26 * s }),
@@ -994,6 +1031,7 @@ function tEditorial(ctx, d) {
     d.tag && T(ctx, d.tag, { x, maxW: mw, size: 22 * s, w: 700, color: gold, upper: true, sp: 5 * s }),
     d.name && T(ctx, d.name, { x, maxW: mw, size: 72 * s, min: 42 * s, fam: SERIF, w: 600, color: '#fff', lines: 2, lh: 1.04, g: 14 * s }),
     d.ref && T(ctx, 'Ref. ' + d.ref, { x, maxW: mw, size: 24 * s, w: 500, color: soft, g: 10 * s }),
+    priceB(ctx, d, { x, size: 52 * s, color: gold, g: 14 * s }),
     cols(x, mw, 25 * s),
     d.desc && T(ctx, d.desc, { x, maxW: mw, size: 22 * s, color: soft, lines: 2, lh: 1.35, g: 20 * s })
   ];
@@ -1022,6 +1060,7 @@ async function bannerData(p, fmt, k = 1) {
     main, refs, logo, brand: b, crop: p.crop || { z: 1, x: 0.5, y: 0.35 },
     name: show.name ? clean(p.name) : '', ref: show.ref ? clean(p.ref) : '',
     colors: show.colors && colors.length ? colors : null, colorsRaw: show.colors ? colors : [], sizes: show.sizes && sizes.length ? sizes : null,
+    price: show.price ? fmtPrice(parsePrice(p.price)) : '',
     desc: show.desc ? clean(p.desc) : '', tag: show.tag ? (p.tag || b.tag || '').trim() : '',
     thumbs: show.thumbs && refs.length > 0, cta: show.contact ? (b.cta || '').trim() : '', contact: show.contact ? contactLine({ brand: b }) : ''
   };
@@ -1059,7 +1098,7 @@ const syncFmt = () => $$('#fmtSeg button').forEach(b => b.classList.toggle('on',
 
 async function openEditor() {
   syncFmt();
-  $$('#checks input').forEach(i => { i.checked = !!S.show[i.dataset.o]; });
+  $$('input[data-o]').forEach(i => { i.checked = !!S.show[i.dataset.o]; });
   if (S.idx >= S.products.length) S.idx = 0;
   await fillEditor();
 }
@@ -1069,6 +1108,7 @@ async function fillEditor() {
   $('#eCount').textContent = p ? `${S.idx + 1} de ${S.products.length}${p.ref ? ' · Ref. ' + p.ref : ''}` : 'Importe um catálogo na aba Catálogos';
   $$('[data-f]').forEach(i => { const v = p ? p[i.dataset.f] : ''; i.value = Array.isArray(v) ? v.join(', ') : (v || ''); i.disabled = !p; });
   if (!p) $('#fTag').placeholder = S.brand.tag || 'Novidade'; else $('#fTag').placeholder = S.brand.tag || 'Novidade';
+  priceInfo();
   const c = p?.crop || { z: 1, x: 0.5, y: 0.35 }; $('#cz').value = c.z; $('#cx').value = c.x; $('#cy').value = c.y;
   await renderStrip();
   drawPreview(); drawTplThumbs();
@@ -1100,7 +1140,28 @@ $$('[data-f]').forEach(i => i.addEventListener('input', () => {
   if (f === 'name') $('#eName').textContent = p.name || '—';
   drawPreviewSoon(); saveSoon(); thumbsSoon();
 }));
-$('#checks').addEventListener('change', e => { const i = e.target; S.show[i.dataset.o] = i.checked; savePrefs(); drawPreview(); thumbsSoon(); });
+$$('input[data-o]').forEach(i => i.addEventListener('change', () => {
+  S.show[i.dataset.o] = i.checked; savePrefs(); drawPreview(); thumbsSoon();
+  if (i.dataset.o === 'price' && i.checked && cur() && !parsePrice(cur().price)) toast('Este produto está sem valor. Digite no campo “Valor deste produto”.');
+}));
+function priceInfo() {
+  const p = cur(); const h = $('#priceHint');
+  if (!p) { h.textContent = ''; return; }
+  h.textContent = p.priceOrig ? `Valor no catálogo: R$ ${p.priceOrig}` : 'Nenhum valor encontrado no catálogo para este produto. Digite o valor.';
+  $('#priceReset').disabled = !p.priceOrig || p.priceOrig === p.price;
+}
+$('#fPrice').addEventListener('blur', async () => { const p = cur(); if (!p) return; const n = parsePrice(p.price); p.price = n ? fmtPrice(n) : ''; $('#fPrice').value = p.price; await saveCur(); priceInfo(); drawPreview(); });
+$('#fPrice').addEventListener('input', priceInfo);
+$('#priceReset').addEventListener('click', async () => { const p = cur(); if (!p) return; p.price = p.priceOrig || ''; $('#fPrice').value = p.price; await saveCur(); priceInfo(); drawPreview(); thumbsSoon(); });
+$('#mkApply').addEventListener('click', async () => {
+  const pct = parseFloat(String($('#mkPct').value).replace(',', '.'));
+  if (!isFinite(pct)) return toast('Digite a porcentagem. Ex.: 80');
+  let n = 0;
+  for (const p of S.products) { const base = parsePrice(p.priceOrig); if (!base) continue; p.price = fmtPrice(Math.round(base * (1 + pct / 100) * 100) / 100); await DB.put('products', p); n++; }
+  if (!n) return toast('Nenhum produto deste catálogo tem valor do catálogo.');
+  toast(pct ? `Valores reajustados em ${String(pct).replace('.', ',')}% (${n} produtos)` : `Valores originais restaurados (${n} produtos)`);
+  $('#fPrice').value = cur()?.price || ''; priceInfo(); drawPreview(); drawTplThumbs();
+});
 $('#prevP').addEventListener('click', () => { if (!S.products.length) return; S.idx = (S.idx - 1 + S.products.length) % S.products.length; fillEditor(); });
 $('#nextP').addEventListener('click', () => { if (!S.products.length) return; S.idx = (S.idx + 1) % S.products.length; fillEditor(); });
 document.addEventListener('keydown', e => { if (!$('#v-editor').classList.contains('on') || /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return; if (e.key === 'ArrowLeft') $('#prevP').click(); if (e.key === 'ArrowRight') $('#nextP').click(); });

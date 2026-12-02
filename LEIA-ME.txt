@@ -58,7 +58,13 @@ COMO O SISTEMA SEPARA O PDF
   - Lê cada página do PDF e extrai as fotos originais (sem os textos por cima).
   - A maior foto da página vira a principal; as menores viram miniaturas de cores.
   - Nome, referência, cores e tamanhos são lidos do texto da página.
-  - Qualquer valor em R$ é descartado e nunca aparece no banner.
+  - O valor (R$) de cada produto também é lido e guardado. Se houver mais de
+    um (ex.: atacado e varejo/sugerido), o sistema prefere o de varejo/sugerido.
+  - O valor NÃO aparece no banner por padrão. No editor, card "Valor":
+      · "Mostrar o valor no banner" liga/desliga o valor;
+      · "Valor deste produto" permite alterar o valor de cada produto;
+      · "Reajustar todos" aplica uma % sobre o valor do catálogo em todos os
+        produtos (ex.: 100% = dobro). 0% volta ao valor original.
   - Logos e cabeçalhos repetidos em todas as páginas são ignorados.
   - Capa e páginas sem produto são ignoradas.
   A revendedora pode corrigir qualquer texto e trocar a foto principal no editor.
