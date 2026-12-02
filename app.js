@@ -60,7 +60,7 @@ const prog = {
   finish(title, sub, actions = [{ label: 'Fechar' }]) {
     $('#progT').textContent = title; $('#progS').textContent = sub;
     const a = $('#progActs'); a.innerHTML = '';
-    actions.forEach(x => { const b = document.createElement('button'); b.className = 'btn' + (x.ghost ? ' ghost' : ''); b.textContent = x.label; b.onclick = () => { this.close(); x.fn && x.fn(); }; a.appendChild(b); });
+    actions.forEach(x => { const b = document.createElement('button'); b.className = 'btn' + (x.ghost ? ' ghost' : ''); b.textContent = x.label; b.onclick = () => { if (!x.keep) this.close(); x.fn && x.fn(); }; a.appendChild(b); });
   },
   close() { $('#progOv').classList.remove('on'); }
 };
@@ -116,22 +116,27 @@ async function fetchT(url, ms = 60000) {
   const ac = new AbortController(); const t = setTimeout(() => ac.abort(), ms);
   try { return await fetch(url, { signal: ac.signal, credentials: 'omit' }); } finally { clearTimeout(t); }
 }
-async function fetchAny(url, log = () => {}) {
+async function fetchAny(url, log = () => {}, opt = {}) {
   const routes = [{ n: 'direto', u: url }];
   const own = (S.brand.proxy || '').trim();
   if (own) routes.push({ n: 'proxy próprio', u: own.includes('{url}') ? own.replace('{url}', encodeURIComponent(url)) : own + encodeURIComponent(url) });
+  if (/^https?:/.test(location.protocol)) routes.push({ n: 'servidor do Studio', u: new URL('proxy.php?url=' + encodeURIComponent(url), location.href).href });
   PROXIES.forEach((p, i) => routes.push({ n: 'rota alternativa ' + (i + 1), u: p.replace('{url}', encodeURIComponent(url)) }));
   for (const r of routes) {
     try {
-      const res = await fetchT(r.u);
+      const res = await fetchT(r.u, opt.ms || 60000);
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const buf = await res.arrayBuffer();
       if (buf.byteLength < 64) throw new Error('resposta vazia');
-      log(`Conectado (${r.n}).`, 'k');
+      const head = new TextDecoder().decode(new Uint8Array(buf, 0, Math.min(200, buf.byteLength)));
+      if (/^\s*<\?php/i.test(head)) throw new Error('servidor sem PHP');
+      if (opt.expect === 'pdf' && !isPdf(buf)) throw new Error('não veio um PDF');
+      if (opt.expect === 'image' && /^\s*</.test(head)) throw new Error('não veio uma imagem');
+      if (r.n !== 'direto') log(`Acesso liberado pelo ${r.n}.`, 'k');
       return { buf, type: res.headers.get('content-type') || '' };
-    } catch (e) { log(`Sem acesso (${r.n}): ${e.name === 'AbortError' ? 'tempo esgotado' : e.message}`); }
+    } catch (e) { console.info(`Sem acesso (${r.n}) a ${url}:`, e.name === 'AbortError' ? 'tempo esgotado' : e.message); }
   }
-  throw new Error('Não foi possível abrir o link deste aparelho.');
+  throw new Error(opt.expect === 'pdf' ? 'Não foi possível baixar o PDF deste aparelho.' : 'Não foi possível abrir o link deste aparelho.');
 }
 const isPdf = buf => { const b = new Uint8Array(buf, 0, Math.min(1024, buf.byteLength)); for (let i = 0; i < b.length - 4; i++) if (b[i] === 37 && b[i + 1] === 80 && b[i + 2] === 68 && b[i + 3] === 70) return true; return false; };
 function nameFromUrl(url) {
@@ -144,33 +149,100 @@ function nameFromUrl(url) {
 }
 
 async function importUrl(url) {
-  prog.open('Lendo o catálogo…');
+  url = url.trim();
+  prog.open('Lendo o catálogo…', 'Etapa 1 de 2 · lendo os produtos pelo link');
   const log = (m, c) => prog.log(m, c);
+  const meta = { name: nameFromUrl(url), url, source: 'link' };
+  const pdfRe = /(\.pdf|\/pdf)\/?(\?.*)?$/i;
+  const isPdfUrl = pdfRe.test(url);
+  const pageUrl = isPdfUrl ? url.replace(/\/pdf\/?(\?.*)?$/i, '').replace(/\.pdf(\?.*)?$/i, '') : url;
+  const pdfCands = [];
+  const addPdf = u => { if (u && !pdfCands.includes(u)) pdfCands.push(u); };
+  if (isPdfUrl) addPdf(url);
+  let htmlItems = null;
   try {
-    log('Abrindo o link…');
-    let r = await fetchAny(url, log);
-    prog.set(10);
-    if (isPdf(r.buf)) return await importPdf(r.buf, { name: nameFromUrl(url), url, source: 'link' });
-    const html = new TextDecoder().decode(r.buf);
-    const doc = new DOMParser().parseFromString(html, 'text/html');
-    let pdfLink = $$('a[href],iframe[src],embed[src],object[data]', doc)
-      .map(e => e.getAttribute('href') || e.getAttribute('src') || e.getAttribute('data'))
-      .find(h => h && /(\.pdf(\?|#|$)|\/pdf\/?(\?|#|$))/i.test(h));
-    if (!pdfLink && /\/catalogo/i.test(url) && !/\/pdf\/?$/i.test(url)) pdfLink = url.replace(/\/?(\?.*)?$/, '/pdf');
-    if (pdfLink) {
-      const abs = new URL(pdfLink, url).href;
-      log('Encontrei a versão em PDF, abrindo…');
-      try { const r2 = await fetchAny(abs, log); if (isPdf(r2.buf)) return await importPdf(r2.buf, { name: nameFromUrl(url), url, source: 'link' }); } catch (e) { log('PDF indisponível, lendo a página.'); }
+    /* ---- Etapa 1: ler os produtos direto pelo link ---- */
+    try {
+      log('Abrindo o link do catálogo…');
+      const r = await fetchAny(pageUrl, log);
+      if (isPdf(r.buf)) { log('O link já é o PDF do catálogo.', 'k'); return await importPdf(r.buf, meta); }
+      const doc = new DOMParser().parseFromString(new TextDecoder().decode(r.buf), 'text/html');
+      findPdfLinks(doc, pageUrl).forEach(addPdf);
+      htmlItems = parseHtml(doc, pageUrl);
+      if (goodItems(htmlItems)) {
+        log(`Encontrei ${htmlItems.length} produtos na página. Baixando as fotos…`, 'k');
+        try { return await saveItems(meta, htmlItems); } catch (e) { log(e.message + ' Vou usar o PDF.', 'e'); }
+      } else log(htmlItems.length ? `A página mostra ${htmlItems.length} foto(s), mas sem as informações dos produtos.` : 'A página não traz os produtos em formato de leitura.');
+    } catch (e) { log('Leitura pelo link não concluída: ' + e.message, 'e'); }
+
+    /* ---- Etapa 2: baixar o catálogo em PDF e ler ---- */
+    addPdf(pageUrl.replace(/\/?(\?.*)?$/, '/pdf'));
+    if (/\.html?$/i.test(pageUrl)) addPdf(pageUrl.replace(/\.html?$/i, '.pdf'));
+    $('#progS').textContent = 'Etapa 2 de 2 · baixando o catálogo em PDF';
+    for (const pu of pdfCands) {
+      try {
+        log('Baixando o PDF do catálogo…');
+        const r = await fetchAny(pu, log, { expect: 'pdf' });
+        log(`PDF baixado (${(r.buf.byteLength / 1048576).toFixed(1)} MB). Lendo os produtos…`, 'k');
+        meta.pdf = pu;
+        return await importPdf(r.buf, meta);
+      } catch (e) { log(e.message, 'e'); }
     }
-    return await importHtml(doc, url, log);
+    if (htmlItems && htmlItems.length) { log('Usando as fotos encontradas na página.'); return await saveItems(meta, htmlItems); }
+    throw new Error('Sem acesso ao catálogo.');
   } catch (e) {
     console.error(e);
-    log(e.message, 'e');
-    prog.finish('Não consegui abrir este link', 'O site do catálogo bloqueou o acesso direto. Baixe o PDF pelo link e envie pelo botão “Enviar PDF do catálogo”.', [
+    const pdfUrl = pdfCands[0] || url;
+    prog.finish('Falta só um passo', 'O site do catálogo não liberou a leitura automática neste aparelho. Baixe o PDF e selecione o arquivo: o sistema faz o resto.', [
       { label: 'Fechar', ghost: true },
-      { label: 'Abrir o link', fn: () => window.open(url, '_blank', 'noopener') }
+      { label: '1 · Baixar o PDF', ghost: true, keep: true, fn: () => { const a = document.createElement('a'); a.href = pdfUrl; a.target = '_blank'; a.rel = 'noopener'; a.download = ''; document.body.appendChild(a); a.click(); a.remove(); } },
+      { label: '2 · Selecionar o PDF baixado', fn: () => { pendingMeta = { ...meta, source: 'pdf' }; $('#pdfIn').click(); } }
     ]);
   }
+}
+let pendingMeta = null;
+const goodItems = items => items.length >= 2 && items.filter(i => i.urls.length && (i.info.ref || i.info.colors.length || i.info.sizes.length)).length >= items.length * 0.5;
+function findPdfLinks(doc, base) {
+  return $$('a[href],iframe[src],embed[src],object[data],link[href]', doc)
+    .map(e => e.getAttribute('href') || e.getAttribute('src') || e.getAttribute('data'))
+    .filter(h => h && /(\.pdf(\?|#|$)|\/pdf\/?(\?|#|$))/i.test(h))
+    .map(h => { try { return new URL(h, base).href; } catch { return null; } }).filter(Boolean);
+}
+
+/* ---------- salvar produtos (do PDF ou da página) ---------- */
+async function saveItems(meta, items) {
+  $('#progS').textContent = 'Salvando os produtos no aparelho…';
+  const cat = { id: uid(), name: meta.name || 'Catálogo', url: meta.url || '', pdf: meta.pdf || '', source: meta.source, created: Date.now(), count: 0, cover: null };
+  const saved = new Array(items.length); let done = 0;
+  const one = async (it, i) => {
+    const ids = [];
+    if (it.canvases) for (const c of it.canvases) ids.push(await storeCanvas(c));
+    if (it.urls) for (const u of it.urls.slice(0, 6)) {
+      try {
+        const { buf } = await fetchAny(u, () => { }, { expect: 'image', ms: 30000 });
+        const blob = new Blob([buf]); const bm = await createImageBitmap(blob);
+        const ok = bm.width >= 200 && bm.height >= 200; bm.close?.();
+        if (ok) ids.push(await storeBlob(blob));
+      } catch { }
+    }
+    done++; prog.set(70 + 30 * done / items.length);
+    if (ids.length) saved[i] = { ids, it };
+  };
+  const work = items.map((it, i) => () => one(it, i));
+  for (let i = 0; i < work.length; i += 4) await Promise.all(work.slice(i, i + 4).map(f => f()));
+  let n = 0;
+  for (const s of saved) {
+    if (!s) continue; const info = s.it.info;
+    const p = { id: uid(), catalogId: cat.id, order: n++, page: s.it.page || null, name: info.name || `Produto ${n}`, ref: info.ref || '', colors: info.colors || [], sizes: info.sizes || [], desc: info.desc || '', images: s.ids, main: s.ids[0], crop: { z: 1, x: 0.5, y: 0.35 }, tag: '' };
+    if (!cat.cover) cat.cover = s.ids[0];
+    await DB.put('products', p);
+  }
+  if (!n) throw new Error('As fotos dos produtos não puderam ser baixadas.');
+  cat.count = n; await DB.put('catalogs', cat);
+  prog.log(`${n} produtos prontos.`, 'k');
+  await openCatalog(cat.id);
+  prog.finish('Catálogo pronto!', `${n} produtos separados com fotos e informações. Confira e gere seus banners.`, [{ label: 'Ver produtos', fn: () => go('products') }]);
+  return true;
 }
 
 /* ---------- PDF ---------- */
@@ -324,7 +396,7 @@ function parseInfo(lines) {
   return out;
 }
 
-async function importPdf(buf, meta) {
+async function parsePdf(buf) {
   if (!window.pdfjsLib) throw new Error('Leitor de PDF não carregou. Verifique a internet e tente de novo.');
   pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
   prog.log('Abrindo o PDF…');
@@ -366,54 +438,109 @@ async function importPdf(buf, meta) {
     keep = withInfo;
   }
   if (!keep.length) throw new Error('Não encontrei fotos de produtos neste PDF.');
-  $('#progS').textContent = 'Salvando no aparelho…';
-  const cat = { id: uid(), name: meta.name || 'Catálogo', url: meta.url || '', source: meta.source, created: Date.now(), count: keep.length, cover: null };
-  let n = 0;
-  for (const g of keep) {
-    const ids = []; for (const m of g.imgs) ids.push(await storeCanvas(m.canvas));
-    const p = { id: uid(), catalogId: cat.id, order: n++, page: g.page, ...g.info, name: g.info.name || `Produto ${n}`, images: ids, main: ids[0], crop: { z: 1, x: 0.5, y: 0.35 }, tag: '' };
-    if (!cat.cover) cat.cover = ids[0];
-    await DB.put('products', p); prog.set(70 + 30 * n / keep.length);
-  }
-  await DB.put('catalogs', cat);
-  prog.log(`${keep.length} produtos prontos.`, 'k');
-  await openCatalog(cat.id);
-  prog.finish('Catálogo pronto!', `${keep.length} produtos separados. Confira os nomes e gere seus banners.`, [{ label: 'Ver produtos', fn: () => go('products') }]);
+  prog.log(`${keep.length} produtos encontrados no PDF.`, 'k');
+  return keep.map(g => ({ page: g.page, info: g.info, canvases: g.imgs.map(m => m.canvas) }));
 }
+async function importPdf(buf, meta) { return saveItems(meta, await parsePdf(buf)); }
 
-/* ---------- Página HTML ---------- */
-async function importHtml(doc, url, log) {
-  log('Procurando fotos na página…');
-  const srcs = new Map();
-  const add = (u, alt) => { if (!u || /^data:|\.svg(\?|$)|\.gif(\?|$)|logo|icon|sprite|favicon|whatsapp|instagram|facebook|pixel/i.test(u)) return; try { const a = new URL(u.trim(), url).href; if (!srcs.has(a)) srcs.set(a, alt || ''); } catch { } };
-  const best = ss => ss && ss.split(',').map(s => s.trim().split(/\s+/)).sort((a, b) => parseFloat(b[1] || 0) - parseFloat(a[1] || 0))[0]?.[0];
-  $$('img', doc).forEach(im => {
-    const alt = im.getAttribute('alt') || im.closest('[class*=prod],article,li,figure')?.querySelector('h1,h2,h3,h4,.title,.name,[class*=nome],[class*=name]')?.textContent || '';
-    add(best(im.getAttribute('data-srcset') || im.getAttribute('srcset')) || im.getAttribute('data-src') || im.getAttribute('data-lazy-src') || im.getAttribute('data-original') || im.getAttribute('src'), alt.trim());
-  });
-  $$('meta[property="og:image"]', doc).forEach(m => add(m.content, ''));
-  const list = [...srcs].slice(0, 120);
-  if (!list.length) throw new Error('Não encontrei fotos neste link.');
-  log(`${list.length} fotos encontradas. Baixando…`);
-  const cat = { id: uid(), name: nameFromUrl(url), url, source: 'link', created: Date.now(), count: 0, cover: null };
-  let n = 0, done = 0;
-  const work = list.map(([u, alt]) => async () => {
-    try {
-      const { buf } = await fetchAny(u, () => {});
-      const blob = new Blob([buf]);
-      const probe = await createImageBitmap(blob); const ok = probe.width >= 250 && probe.height >= 250; probe.close?.();
-      if (ok) {
-        const id = await storeBlob(blob); const info = parseInfo([{ text: stripPrice(alt), size: 10, y: 0, x: 0 }]);
-        const p = { id: uid(), catalogId: cat.id, order: n++, ...info, name: info.name || alt || `Produto ${n}`, images: [id], main: id, crop: { z: 1, x: 0.5, y: 0.35 }, tag: '' };
-        if (!cat.cover) cat.cover = id; await DB.put('products', p);
+/* ---------- Página HTML: dados estruturados, JSON embutido e blocos de produto ---------- */
+const IMG_BAD = /^data:|\.svg(\?|$)|\.gif(\?|$)|logo|icon|sprite|favicon|whatsapp|instagram|facebook|pixel|placeholder|loading|banner-topo/i;
+const absUrl = (u, base) => { try { return new URL(String(u).trim(), base).href; } catch { return null; } };
+const looksImg = u => typeof u === 'string' && /\.(jpe?g|png|webp|avif)(\?|#|$)/i.test(u) || (typeof u === 'string' && /\/(image|img|images|fotos?|uploads?|media|produtos?)\//i.test(u) && !/\.(js|css|json|html?)(\?|$)/i.test(u));
+function imgsFrom(v, base, out = []) {
+  if (!v) return out;
+  if (typeof v === 'string') { if (looksImg(v) && !IMG_BAD.test(v)) { const a = absUrl(v, base); if (a && !out.includes(a)) out.push(a); } }
+  else if (Array.isArray(v)) v.forEach(x => imgsFrom(x, base, out));
+  else if (typeof v === 'object') ['url', 'src', 'href', 'original', 'large', 'grande', 'full', 'path', 'imagem', 'image', 'foto', 'zoom', 'medium', 'thumb'].forEach(k => v[k] && imgsFrom(v[k], base, out));
+  return out;
+}
+const pick = (o, keys) => { for (const k of Object.keys(o)) if (keys.test(k) && o[k] != null && o[k] !== '') return o[k]; return null; };
+const listOf = v => !v ? [] : Array.isArray(v) ? v.flatMap(x => typeof x === 'object' && x ? [x.nome || x.name || x.cor || x.color || x.tamanho || x.size || x.valor || x.value || x.title || ''] : [String(x)]).filter(Boolean) : typeof v === 'string' ? splitList(v) : [];
+function productsFromJson(root, base) {
+  const found = [], seen = new Set();
+  const walk = (o, depth) => {
+    if (!o || depth > 12 || typeof o !== 'object') return;
+    if (Array.isArray(o)) { o.forEach(x => walk(x, depth + 1)); return; }
+    const name = pick(o, /^(name|nome|titulo|title|descricao_curta|produto)$/i);
+    const img = pick(o, /^(image|images|imagem|imagens|foto|fotos|img|imgs|thumbnail|thumb|picture|pictures|gallery|galeria|midias|media|url_imagem|imagem_principal)$/i);
+    if (typeof name === 'string' && name.length > 2 && img) {
+      const urls = imgsFrom(img, base);
+      if (urls.length) {
+        const ref = pick(o, /^(ref|referencia|reference|sku|codigo|cod|code|mpn|productid|modelo)$/i);
+        const colors = listOf(pick(o, /^(cores|colors|cor|color|variacoes_cor)$/i));
+        const sizes = listOf(pick(o, /^(tamanhos|sizes|tamanho|size|grade|numeracao)$/i));
+        // variações (ex.: [{cor:'Preto', tamanho:'P', imagem:...}])
+        const vars = pick(o, /^(variacoes|variations|variants|skus|grade_itens|hasvariant)$/i);
+        if (Array.isArray(vars)) vars.forEach(v => { if (v && typeof v === 'object') { const c = pick(v, /^(cor|color|cores)$/i), t = pick(v, /^(tamanho|size|tam)$/i); if (typeof c === 'string') colors.push(c); if (typeof t === 'string') sizes.push(t); imgsFrom(pick(v, /^(image|imagem|foto|images|imagens)$/i), base, urls); } });
+        const desc = pick(o, /^(description|descricao|detalhes|resumo)$/i);
+        const key = norm(name) + '|' + (ref || '') + '|' + urls[0];
+        if (!seen.has(key)) {
+          seen.add(key);
+          const info = parseInfo([{ text: stripPrice(name), size: 20, x: 0, y: 0 }]);
+          info.name = stripPrice(name).trim(); if (ref) info.ref = String(ref).trim();
+          info.colors = [...new Set([...info.colors, ...colors.map(c => c.trim())])].filter(Boolean);
+          info.sizes = [...new Set([...info.sizes, ...sizes.map(c => c.trim())])].filter(Boolean);
+          if (typeof desc === 'string') info.desc = stripPrice(desc.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').slice(0, 260).trim();
+          if (!info.colors.length || !info.sizes.length) { const extra = parseInfo((info.desc || '').split(/(?<=[.;])\s+|\n/).map((t, i) => ({ text: t, size: 10, x: 0, y: i * 100 }))); if (!info.colors.length) info.colors = extra.colors; if (!info.sizes.length) info.sizes = extra.sizes; if (!info.ref) info.ref = extra.ref; }
+          found.push({ info, urls: urls.slice(0, 6) });
+        }
+        return;
       }
-    } catch { }
-    done++; prog.set(15 + 85 * done / list.length);
+    }
+    for (const k in o) if (!/^(price|preco|valor|offers|oferta)/i.test(k)) walk(o[k], depth + 1);
+  };
+  walk(root, 0); return found;
+}
+const BLOCK = /^(DIV|P|LI|UL|OL|H[1-6]|SECTION|ARTICLE|HEADER|FOOTER|TR|TD|TH|TABLE|DL|DT|DD|FIGURE|FIGCAPTION|BR|HR|FORM|NAV|MAIN|ASIDE)$/;
+function textLines(root) {
+  const out = []; let cur = '', curSize = 12;
+  const flush = () => { const t = cur.replace(/\s+/g, ' ').trim(); if (t) out.push({ text: t, size: curSize, x: 0, y: out.length * 100 }); cur = ''; curSize = 12; };
+  const walk = (n, sz) => {
+    for (const c of n.childNodes) {
+      if (c.nodeType === 3) { if (c.textContent.trim()) { cur += c.textContent; curSize = Math.max(curSize, sz); } else cur += ' '; }
+      else if (c.nodeType === 1) {
+        const tag = c.tagName.toUpperCase();
+        if (/^(SCRIPT|STYLE|NOSCRIPT|SVG|BUTTON|SELECT|TEMPLATE|IFRAME|INPUT)$/.test(tag)) continue;
+        const nsz = /^H[1-6]$/.test(tag) ? 30 - (+tag[1]) * 3 : /^(STRONG|B)$/.test(tag) || /(nome|name|titulo|title)/i.test(c.getAttribute('class') || '') ? Math.max(sz, 14) : sz;
+        const blk = BLOCK.test(tag); if (blk) flush(); walk(c, nsz); if (blk) flush();
+      }
+    }
+  };
+  walk(root, 12); flush(); return out;
+}
+function imgSrc(im, base) {
+  const best = ss => ss && ss.split(',').map(s => s.trim().split(/\s+/)).sort((a, b) => parseFloat(b[1] || 0) - parseFloat(a[1] || 0))[0]?.[0];
+  const u = best(im.getAttribute('data-srcset') || im.getAttribute('srcset')) || im.getAttribute('data-zoom-image') || im.getAttribute('data-large') || im.getAttribute('data-src') || im.getAttribute('data-lazy-src') || im.getAttribute('data-original') || im.getAttribute('src');
+  if (!u || IMG_BAD.test(u)) return null;
+  const w = +im.getAttribute('width') || 0, h = +im.getAttribute('height') || 0; if ((w && w < 120) || (h && h < 120)) return null;
+  return absUrl(u, base);
+}
+function parseHtml(doc, base) {
+  // 1) dados estruturados (JSON-LD) e JSON embutido na página
+  let json = [];
+  $$('script[type="application/ld+json"], script[type="application/json"], script#__NEXT_DATA__, script#__NUXT_DATA__', doc).forEach(s => { try { json.push(...productsFromJson(JSON.parse(s.textContent), base)); } catch { } });
+  $$('script:not([src])', doc).forEach(s => {
+    const t = s.textContent; if (t.length < 200 || !/(produto|product|imagem|image)/i.test(t)) return;
+    const m = t.match(/=\s*(\{[\s\S]*\}|\[[\s\S]*\])\s*;?\s*$/); if (!m) return;
+    try { json.push(...productsFromJson(JSON.parse(m[1]), base)); } catch { }
   });
-  for (let i = 0; i < work.length; i += 4) await Promise.all(work.slice(i, i + 4).map(f => f()));
-  if (!n) throw new Error('As fotos deste link não puderam ser baixadas.');
-  cat.count = n; await DB.put('catalogs', cat); await openCatalog(cat.id);
-  prog.finish('Catálogo pronto!', `${n} fotos importadas. Confira os nomes e gere seus banners.`, [{ label: 'Ver produtos', fn: () => go('products') }]);
+  // 2) blocos de produto no HTML
+  const groups = new Map();
+  $$('img', doc).forEach(im => {
+    const u = imgSrc(im, base); if (!u) return;
+    let box = im.closest('[class*=produt],[class*=product],[class*=item],[class*=card],[class*=catalog],article,li,tr');
+    if (!box) box = im.parentElement?.parentElement || im.parentElement || doc.body;
+    if (!groups.has(box)) groups.set(box, { urls: [], alt: im.getAttribute('alt') || im.getAttribute('title') || '' });
+    const g = groups.get(box); if (!g.urls.includes(u)) g.urls.push(u);
+  });
+  let dom = [...groups].filter(([box]) => box !== doc.body && box !== doc.documentElement).map(([box, g]) => {
+    const info = parseInfo(textLines(box));
+    if (!info.name && g.alt) info.name = stripPrice(g.alt);
+    return { info, urls: g.urls.slice(0, 6) };
+  });
+  if (!dom.length) { const og = $$('meta[property="og:image"]', doc).map(m => absUrl(m.content, base)).filter(Boolean); if (og.length) dom = [{ info: parseInfo([{ text: doc.title || '', size: 20, x: 0, y: 0 }]), urls: og }]; }
+  const score = l => l.filter(i => i.info.ref || i.info.colors.length || i.info.sizes.length).length * 2 + l.length;
+  return score(json) >= score(dom) ? json : dom;
 }
 
 async function importPhotos(files) {
@@ -469,7 +596,8 @@ $('#urlForm').addEventListener('submit', e => { e.preventDefault(); const u = $(
 $('#pdfIn').addEventListener('change', async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
   prog.open('Lendo o catálogo…');
-  try { await importPdf(await f.arrayBuffer(), { name: f.name.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' '), source: 'pdf' }); }
+  const meta = pendingMeta || { name: f.name.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' '), source: 'pdf' }; pendingMeta = null;
+  try { await importPdf(await f.arrayBuffer(), meta); }
   catch (err) { console.error(err); prog.log(err.message, 'e'); prog.finish('Não consegui ler este PDF', err.message); }
 });
 $('#photosIn').addEventListener('change', e => { const fs = [...e.target.files]; e.target.value = ''; if (fs.length) importPhotos(fs); });

@@ -8,23 +8,35 @@ ARQUIVOS
   manifest.webmanifest  nome, cores e ícones do app
   icons/                ícones (Android, iPhone, computador)
 
+COMO O SISTEMA LÊ O CATÁLOGO (automático)
+  Etapa 1 · Lê a página do link: blocos de produto, dados estruturados
+            (JSON-LD) e dados embutidos. Se achar os produtos com
+            referência/cores/tamanhos, usa esses dados e baixa as fotos.
+  Etapa 2 · Se a página não trouxer os produtos, baixa o catálogo em PDF
+            (o próprio link, link de PDF achado na página, ou LINK/pdf)
+            e extrai fotos e informações de cada página.
+  Último recurso · Se o site bloquear tudo, aparece a tela "Falta só um
+            passo": a revendedora toca em "Baixar o PDF" e depois em
+            "Selecionar o PDF baixado". O sistema faz o resto.
+
+  Para baixar o link/PDF, o sistema tenta nesta ordem:
+    1. direto (funciona quando o Studio está no mesmo site do catálogo);
+    2. proxy próprio (se configurado em Minha marca > Avançado);
+    3. proxy.php (vem junto, roda em qualquer hospedagem com PHP);
+    4. rotas públicas alternativas.
+
 COMO PUBLICAR (recomendado)
   1. Envie a pasta inteira para o site da loja, por exemplo:
        https://excelencialingerie.com.br/studio/
   2. Mande esse endereço para as revendedoras.
   O site precisa estar em HTTPS (o de vocês já está).
 
-  Por que no mesmo site? O navegador só deixa uma página ler o catálogo
-  de outro site se esse site permitir. Hospedado no mesmo domínio do
-  catálogo, o sistema lê o link direto, sem bloqueios.
-
-  Se hospedar em outro endereço, o sistema tenta rotas alternativas
-  públicas, que podem falhar. Nesse caso, há duas saídas:
-    a) a revendedora baixa o PDF e usa "Enviar PDF do catálogo"; ou
-    b) liberar o acesso no servidor do catálogo com o cabeçalho
-       Access-Control-Allow-Origin: https://endereco-do-studio
-    c) usar um proxy próprio (exemplo abaixo) e colocar o endereço em
-       Minha marca > Avançado.
+  O proxy.php só busca páginas e PDFs dos domínios em $PERMITIDOS
+  (já vem com excelencialingerie.com.br) e fotos, para não virar um
+  proxy aberto. Se as fotos ou o PDF ficarem em outro domínio
+  (ex.: um CDN), acrescente esse domínio na lista.
+  Hospedagem sem PHP: use o proxy do Cloudflare abaixo ou hospede no
+  mesmo domínio do catálogo.
 
 LINK PRONTO PARA A REVENDEDORA
   Dá para mandar o catálogo já carregado:
@@ -42,7 +54,7 @@ PROXY PRÓPRIO GRATUITO (Cloudflare Workers) — opcional
   }
   Endereço a informar no sistema: https://SEU-WORKER.workers.dev/?url={url}
 
-COMO O SISTEMA SEPARA O CATÁLOGO
+COMO O SISTEMA SEPARA O PDF
   - Lê cada página do PDF e extrai as fotos originais (sem os textos por cima).
   - A maior foto da página vira a principal; as menores viram miniaturas de cores.
   - Nome, referência, cores e tamanhos são lidos do texto da página.
