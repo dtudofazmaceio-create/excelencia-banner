@@ -1,0 +1,55 @@
+EXCELÊNCIA STUDIO · Gerador de banners para revendedoras
+=======================================================
+
+ARQUIVOS
+  index.html            tela do sistema
+  app.js                funcionamento (leitura do catálogo, modelos, IndexedDB)
+  sw.js                 permite instalar como app e abrir sem internet
+  manifest.webmanifest  nome, cores e ícones do app
+  icons/                ícones (Android, iPhone, computador)
+
+COMO PUBLICAR (recomendado)
+  1. Envie a pasta inteira para o site da loja, por exemplo:
+       https://excelencialingerie.com.br/studio/
+  2. Mande esse endereço para as revendedoras.
+  O site precisa estar em HTTPS (o de vocês já está).
+
+  Por que no mesmo site? O navegador só deixa uma página ler o catálogo
+  de outro site se esse site permitir. Hospedado no mesmo domínio do
+  catálogo, o sistema lê o link direto, sem bloqueios.
+
+  Se hospedar em outro endereço, o sistema tenta rotas alternativas
+  públicas, que podem falhar. Nesse caso, há duas saídas:
+    a) a revendedora baixa o PDF e usa "Enviar PDF do catálogo"; ou
+    b) liberar o acesso no servidor do catálogo com o cabeçalho
+       Access-Control-Allow-Origin: https://endereco-do-studio
+    c) usar um proxy próprio (exemplo abaixo) e colocar o endereço em
+       Minha marca > Avançado.
+
+LINK PRONTO PARA A REVENDEDORA
+  Dá para mandar o catálogo já carregado:
+  https://excelencialingerie.com.br/studio/?catalogo=LINK_DO_CATALOGO
+
+PROXY PRÓPRIO GRATUITO (Cloudflare Workers) — opcional
+  export default {
+    async fetch(req) {
+      const u = new URL(req.url).searchParams.get('url');
+      if (!u || !u.startsWith('https://excelencialingerie.com.br/')) return new Response('negado', { status: 403 });
+      const r = await fetch(u);
+      const h = new Headers(r.headers); h.set('Access-Control-Allow-Origin', '*');
+      return new Response(r.body, { status: r.status, headers: h });
+    }
+  }
+  Endereço a informar no sistema: https://SEU-WORKER.workers.dev/?url={url}
+
+COMO O SISTEMA SEPARA O CATÁLOGO
+  - Lê cada página do PDF e extrai as fotos originais (sem os textos por cima).
+  - A maior foto da página vira a principal; as menores viram miniaturas de cores.
+  - Nome, referência, cores e tamanhos são lidos do texto da página.
+  - Qualquer valor em R$ é descartado e nunca aparece no banner.
+  - Logos e cabeçalhos repetidos em todas as páginas são ignorados.
+  - Capa e páginas sem produto são ignoradas.
+  A revendedora pode corrigir qualquer texto e trocar a foto principal no editor.
+
+DADOS
+  Tudo fica salvo no próprio aparelho (IndexedDB). Nada é enviado para servidor.
