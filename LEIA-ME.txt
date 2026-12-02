@@ -52,6 +52,11 @@ PROXY PRÓPRIO GRATUITO (Cloudflare Workers) — opcional
   Endereço a informar no sistema: https://SEU-WORKER.workers.dev/?url={url}
 
 COMO O SISTEMA SEPARA O PDF
+  - Lê o texto do PDF. Se o texto estiver "desenhado" (sem texto selecionável),
+    o sistema lê as letras da página automaticamente (na 1ª vez baixa o leitor,
+    cerca de 5 MB).
+  - No editor, "Texto encontrado no PDF" mostra tudo o que foi lido de cada
+    produto, para conferir.
   - Lê cada página do PDF e extrai as fotos originais (sem os textos por cima).
   - A maior foto da página vira a principal; as menores viram miniaturas de cores.
   - Nome, referência, cores e tamanhos são lidos do texto da página.

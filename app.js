@@ -199,7 +199,7 @@ async function saveItems(meta, items) {
   let n = 0;
   for (const s of saved) {
     if (!s) continue; const info = s.it.info;
-    const p = { id: uid(), catalogId: cat.id, order: n++, page: s.it.page || null, name: info.name || `Produto ${n}`, ref: info.ref || '', colors: info.colors || [], sizes: info.sizes || [], desc: info.desc || '', price: info.price || '', priceOrig: info.price || '', images: s.ids, main: s.ids[0], crop: { z: 1, x: 0.5, y: 0.35 }, tag: '' };
+    const p = { id: uid(), catalogId: cat.id, order: n++, page: s.it.page || null, name: info.name || `Produto ${n}`, ref: info.ref || '', colors: info.colors || [], sizes: info.sizes || [], desc: info.desc || '', price: info.price || '', priceOrig: info.price || '', raw: s.it.raw || [], images: s.ids, main: s.ids[0], crop: { z: 1, x: 0.5, y: 0.35 }, tag: '' };
     if (!cat.cover) cat.cover = s.ids[0];
     await DB.put('products', p);
   }
@@ -245,14 +245,40 @@ function orient(src, m, bb) {
   x.drawImage(src, 0, 0); return c;
 }
 function sigOf(c) {
-  const t = document.createElement('canvas'); t.width = t.height = 10; const x = t.getContext('2d'); x.drawImage(c, 0, 0, 10, 10);
-  const d = x.getImageData(0, 0, 10, 10).data; let s = (c.width / c.height).toFixed(2) + ':';
-  for (let i = 0; i < d.length; i += 4) s += ((d[i] + d[i + 1] + d[i + 2]) / 48 | 0).toString(16);
-  return s;
+  // impressão digital exata da imagem (duas fotos diferentes nunca se confundem)
+  const t = document.createElement('canvas'); t.width = t.height = 16; const x = t.getContext('2d', { willReadFrequently: true }); x.drawImage(c, 0, 0, 16, 16);
+  const d = x.getImageData(0, 0, 16, 16).data; let h = 2166136261 >>> 0, h2 = 5381;
+  for (let i = 0; i < d.length; i++) { if ((i & 3) === 3) continue; h ^= d[i] >> 2; h = Math.imul(h, 16777619) >>> 0; h2 = (Math.imul(h2, 33) + (d[i] >> 2)) >>> 0; }
+  return c.width + 'x' + c.height + ':' + h.toString(36) + h2.toString(36);
 }
-async function extractPage(page) {
+let ocrWorker = null;
+function loadScript(src) { return new Promise((res, rej) => { const sc = document.createElement('script'); sc.src = src; sc.onload = res; sc.onerror = () => rej(new Error('não carregou ' + src)); document.head.appendChild(sc); }); }
+async function getOcr() {
+  if (ocrWorker) return ocrWorker;
+  if (!window.Tesseract) await loadScript('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js');
+  ocrWorker = await Tesseract.createWorker('por', 1, {
+    workerPath: 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js',
+    corePath: 'https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1',
+    langPath: 'https://cdn.jsdelivr.net/npm/@tesseract.js-data/por/4.0.0_best_int'
+  });
+  return ocrWorker;
+}
+// Lê o texto "desenhado" na página (quando o PDF não tem texto selecionável)
+async function ocrPage(page, imgs, pageArea) {
+  const sc = 2, vp = page.getViewport({ scale: sc });
+  const c = document.createElement('canvas'); c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+  const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+  await page.render({ canvasContext: ctx, viewport: vp }).promise;
+  ctx.fillStyle = '#fff'; imgs.filter(m => m.area < pageArea * 0.7).forEach(m => ctx.fillRect(m.x * sc - 2, m.y * sc - 2, m.w * sc + 4, m.h * sc + 4));
+  const w = await getOcr(); const { data } = await w.recognize(c);
+  c.width = c.height = 1;
+  return (data.lines || []).filter(l => l.confidence > 40 && /[\wÀ-ú$]{2}/.test(l.text)).map(l => {
+    const b = l.bbox; return { text: l.text.replace(/\s+/g, ' ').trim(), x: b.x0 / sc, x2: b.x1 / sc, y: b.y1 / sc, size: (b.y1 - b.y0) / sc * 0.85, cx: (b.x0 + b.x1) / 2 / sc };
+  });
+}
+async function extractPage(page, textOnly = false) {
   const vp = page.getViewport({ scale: 1 });
-  const ops = await page.getOperatorList();
+  const ops = textOnly ? { fnArray: [], argsArray: [] } : await page.getOperatorList();
   const O = pdfjsLib.OPS; let ctm = vp.transform.slice(); const st = []; const found = [];
   for (let i = 0; i < ops.fnArray.length; i++) {
     const fn = ops.fnArray[i], a = ops.argsArray[i];
@@ -275,7 +301,8 @@ async function extractPage(page) {
     const canvas = orient(raw, m, bb);
     imgs.push({ canvas, ...bb, area: bb.w * bb.h, cx: bb.x + bb.w / 2, cy: bb.y + bb.h / 2, sig: sigOf(canvas) });
   }
-  const tc = await page.getTextContent();
+  let tc = { items: [] };
+  try { tc = await page.getTextContent(); } catch (e) { console.warn('texto', e); try { tc = await page.getTextContent({ disableNormalization: true }); } catch { } }
   const items = tc.items.filter(it => it.str && it.str.trim()).map(it => {
     const t = pdfjsLib.Util.transform(vp.transform, it.transform);
     const size = Math.hypot(t[2], t[3]) || 10;
@@ -324,17 +351,29 @@ const stripPrice = t => t
   .replace(/(pre[cç]o|valor|unit[aá]rio|atacado|varejo|pix|cada)?\s*[:\-]?\s*R\$\s*[\d.]+(,\d{1,2})?/gi, '')
   .replace(/\b\d{1,3}(\.\d{3})*,\d{2}\b/g, '')
   .replace(/\s{2,}/g, ' ').replace(/^[\s:\-|•·]+|[\s:\-|•·]+$/g, '').trim();
+const LABEL_RE = /^\s*(ref(?:er[eê]ncia)?|c[oó]d(?:igo)?|sku|cores?|cor(?:es)? dispon[ií]ve(?:l|is)|tamanhos?|tam\.?|grade|numera[cç][aã]o|valor|pre[cç]o)\s*[.:#\-]?\s*$/i;
+const LABEL_ANY = /\b(ref(?:er[eê]ncia)?|c[oó]d(?:igo)?|sku|cores?|tamanhos?|tam\.|grade|numera[cç][aã]o|valor|pre[cç]o)\b/i;
+const labelKind = t => { const n = norm(t); return /^(ref|refer|cod|sku)/.test(n) ? 'ref' : /^cor/.test(n) ? 'colors' : /^(tam|grade|numera)/.test(n) ? 'sizes' : 'price'; };
+function isInfoLine(t) {
+  return /R\$\s*\d/.test(t) || LABEL_ANY.test(t) || !!sizeTokens(t) || splitList(t).some(isColorWord) || /^\s*#?\s?[A-Z]{0,3}[\-\s]?\d{3,6}[A-Z]?\s*$/i.test(t) || /^\s*\d{1,3}(\.\d{3})*,\d{2}\s*$/.test(t);
+}
 function parseInfo(lines) {
   const out = { name: '', ref: '', colors: [], sizes: [], desc: '', price: '' }; const rest = []; let pending = null; const prices = [], loose = [];
   for (const L of lines) {
     for (const m of String(L.text).matchAll(PRICE_RE)) prices.push({ v: m[1], pref: /(varejo|sugerido|revenda|venda|consumidor)/i.test(L.text) });
     if (!/R\$/i.test(L.text)) { const m2 = String(L.text).match(/^\s*(?:pre[cç]o|valor)?\s*:?\s*(\d{1,3}(?:\.\d{3})*,\d{2})\s*$/i); if (m2) loose.push(m2[1]); }
+    // rótulo sozinho na linha ("CORES", "Tamanhos:", "REF.") → o valor vem na próxima linha
+    if (LABEL_RE.test(L.text)) { pending = labelKind(L.text.trim()); continue; }
     let t = stripPrice(L.text); if (!t || /^(pre[cç]o|valor|r\$)$/i.test(t)) continue;
     let m;
     if (pending) {
-      const list = pending === 'sizes' ? (sizeTokens(t) || null) : (splitList(t).every(isColorWord) ? splitList(t) : null);
-      if (list) { out[pending].push(...list); continue; }
-      pending = null;
+      const p = pending; pending = null;
+      if (!LABEL_ANY.test(t)) {
+        if (p === 'ref') { const r = t.match(/^[#nº°.\s]*([A-Za-z0-9][\w\-.\/]*)/); if (r && !out.ref) { out.ref = r[1]; t = t.slice(r[0].length).trim(); if (!t) continue; } }
+        else if (p === 'sizes') { out.sizes.push(...(sizeTokens(t) || splitList(t))); continue; }
+        else if (p === 'colors' && t.length < 120) { out.colors.push(...splitList(t)); continue; }
+        else if (p === 'price') continue;
+      }
     }
     if ((m = t.match(/\b(ref(?:er[eê]ncia)?|c[oó]d(?:igo)?|sku|mod(?:elo)?)\b\.?\s*(?:n[º°o.]*)?\s*[:#\-]?\s*([A-Za-z]{0,4}[\-.]?\d[\w\-.\/]*)/i))) {
       if (!out.ref) out.ref = m[2]; t = t.replace(m[0], '').replace(/^[\s:\-|•·]+|[\s:\-|•·]+$/g, '').trim(); if (!t) continue;
@@ -352,7 +391,7 @@ function parseInfo(lines) {
     if (!out.ref && /^#?\s?[A-Z]{0,3}[\-\s]?\d{3,6}[A-Z]?$/i.test(t)) { out.ref = t.replace(/^#\s?/, ''); continue; }
     rest.push({ ...L, text: t });
   }
-  const cand = rest.filter(l => /[a-zà-ú]{3}/i.test(l.text) && l.text.length <= 70);
+  const cand = rest.filter(l => /[a-zà-ú]{3}/i.test(l.text) && l.text.length <= 70 && !/(pedido|m[ií]nimo|p[aá]gina|whats|instagram|www\.|\.com|atacado|cat[aá]logo)/i.test(l.text));
   cand.sort((a, b) => b.size - a.size || a.y - b.y);
   if (cand[0]) {
     const top = cand[0]; out.name = top.text;
@@ -368,18 +407,41 @@ function parseInfo(lines) {
   return out;
 }
 
+const PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/';
 async function parsePdf(buf) {
+  if (!window.pdfjsLib) { try { await loadScript(PDFJS + 'legacy/build/pdf.min.js'); } catch { } }
+  if (!window.pdfjsLib) { try { await loadScript('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js'); window.__pdfjsSrc = 'cdnjs'; } catch { } }
   if (!window.pdfjsLib) throw new Error('Leitor de PDF não carregou. Verifique a internet e tente de novo.');
-  pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+  pdfjsLib.GlobalWorkerOptions.workerSrc = window.__pdfjsSrc && window.__pdfjsSrc.includes('cdnjs') ? 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js' : PDFJS + 'legacy/build/pdf.worker.min.js';
   prog.log('Abrindo o PDF…');
-  const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(buf), isOffscreenCanvasSupported: false }).promise;
-  const N = pdf.numPages; const pages = [];
+  const bytes = new Uint8Array(buf);
+  const pdf = await pdfjsLib.getDocument({ data: bytes.slice(), isOffscreenCanvasSupported: false, cMapUrl: PDFJS + 'cmaps/', cMapPacked: true }).promise;
+  let alt = null; // 2ª tentativa de leitura do texto, com as fontes padrão do leitor
+  const altText = async i => {
+    if (alt === false) return [];
+    try {
+      if (!alt) alt = await pdfjsLib.getDocument({ data: bytes.slice(), isOffscreenCanvasSupported: false, cMapUrl: PDFJS + 'cmaps/', cMapPacked: true, standardFontDataUrl: PDFJS + 'standard_fonts/', useSystemFonts: false }).promise;
+      const pg = await alt.getPage(i); const r = await extractPage(pg, true); pg.cleanup(); return r.lines;
+    } catch (e) { console.warn('texto alt', e); alt = false; return []; }
+  };
+  const N = pdf.numPages; const pages = []; let ocrUsed = false, ocrFail = false, textLines = 0;
   for (let i = 1; i <= N; i++) {
     $('#progS').textContent = `Separando fotos e informações · página ${i} de ${N}`;
     const page = await pdf.getPage(i);
-    try { pages.push(await extractPage(page)); } catch (e) { console.warn(e); prog.log(`Página ${i}: não foi possível ler`, 'e'); pages.push({ imgs: [], lines: [], area: 1 }); }
+    let pg = null;
+    try { pg = await extractPage(page); } catch (e) { console.warn(e); prog.log(`Página ${i}: não foi possível ler`, 'e'); pg = { imgs: [], lines: [], area: 1, w: 1, h: 1 }; }
+    if (!pg.lines.length && pg.imgs.length) pg.lines = await altText(i);
+    if (!pg.lines.length && pg.imgs.length) {
+      if (!ocrUsed) { prog.log('Os textos deste PDF estão como imagem. Lendo as letras (na 1ª vez baixa o leitor, pode demorar)…'); ocrUsed = true; }
+      $('#progS').textContent = `Lendo os textos da página ${i} de ${N}`;
+      try { pg.lines = await ocrPage(page, pg.imgs, pg.area); } catch (e) { console.warn('ocr', e); if (!ocrFail) prog.log('Não foi possível ler os textos em imagem: ' + e.message, 'e'); ocrFail = true; }
+    }
+    textLines += pg.lines.length; pages.push(pg);
     page.cleanup(); prog.set(10 + 60 * i / N); await sleep(0);
   }
+  prog.log(textLines ? `Textos lidos: ${textLines} linhas em ${N} páginas.` : 'Nenhum texto encontrado no PDF: os produtos virão sem informações (preencha no editor).', textLines ? 'k' : 'e');
+  if (ocrWorker) { try { await ocrWorker.terminate(); } catch { } ocrWorker = null; }
+  if (alt) { try { alt.destroy(); } catch { } }
   // elementos que se repetem em muitas páginas (logo, fundo, cabeçalho, rodapé)
   const posKey = (m, p) => m.sig + '@' + Math.round(m.x / p.w * 20) + ',' + Math.round(m.y / p.h * 20) + ',' + Math.round(m.w / p.w * 20);
   const rep = (key) => { const cnt = new Map(); pages.forEach(p => new Set(p[key === 'img' ? 'imgs' : 'lines'].map(x => key === 'img' ? posKey(x, p) : norm(x.text))).forEach(k => cnt.set(k, (cnt.get(k) || 0) + 1))); return cnt; };
@@ -387,9 +449,9 @@ async function parsePdf(buf) {
   const imgRep = rep('img'), lineRep = rep('line');
   const groups = [];
   pages.forEach((p, pi) => {
-    let imgs = N >= 3 ? p.imgs.filter(m => imgRep.get(posKey(m, p)) < minRep) : p.imgs;
+    let imgs = N >= 3 ? p.imgs.filter(m => !(imgRep.get(posKey(m, p)) >= minRep && (m.area < p.area * 0.15 || m.area > p.area * 0.8))) : p.imgs;
     const seen = new Set(); imgs = imgs.filter(m => !seen.has(m.sig) && seen.add(m.sig));
-    const lines = N >= 3 ? p.lines.filter(l => lineRep.get(norm(l.text)) < minRep) : p.lines;
+    const lines = N >= 3 ? p.lines.filter(l => lineRep.get(norm(l.text)) < minRep || isInfoLine(l.text)) : p.lines;
     if (!imgs.length) return;
     const sorted = [...imgs].sort((a, b) => b.area - a.area);
     const anchors = sorted.filter(m => m.area >= sorted[0].area * 0.55 && m.area >= p.area * 0.05);
@@ -411,7 +473,7 @@ async function parsePdf(buf) {
   }
   if (!keep.length) throw new Error('Não encontrei fotos de produtos neste PDF.');
   prog.log(`${keep.length} produtos encontrados no PDF.`, 'k');
-  return keep.map(g => ({ page: g.page, info: g.info, canvases: g.imgs.map(m => m.canvas) }));
+  return keep.map(g => ({ page: g.page, info: g.info, raw: g.lines.map(l => l.text).slice(0, 60), canvases: g.imgs.map(m => m.canvas) }));
 }
 async function importPdf(buf, meta) { return saveItems(meta, await parsePdf(buf)); }
 
@@ -972,6 +1034,7 @@ async function fillEditor() {
   $$('[data-f]').forEach(i => { const v = p ? p[i.dataset.f] : ''; i.value = Array.isArray(v) ? v.join(', ') : (v || ''); i.disabled = !p; });
   if (!p) $('#fTag').placeholder = S.brand.tag || 'Novidade'; else $('#fTag').placeholder = S.brand.tag || 'Novidade';
   priceInfo();
+  const raw = p?.raw || []; $('#rawBox').hidden = !p; $('#rawTxt').textContent = raw.length ? raw.join('\n') : 'Nenhum texto foi encontrado para este produto no PDF.';
   const c = p?.crop || { z: 1, x: 0.5, y: 0.35 }; $('#cz').value = c.z; $('#cx').value = c.x; $('#cy').value = c.y;
   await renderStrip();
   drawPreview(); drawTplThumbs();
@@ -1219,7 +1282,7 @@ async function exportBackup(ids, withBrand) {
   prog.finish('Backup pronto!', `${cats.length} catálogo(s), ${prods.length} produtos · ${mb} MB. Envie o arquivo para as revendedoras (WhatsApp como documento, e-mail ou Drive) ou publique no site.`, acts);
 }
 const str = v => typeof v === 'string' ? v.slice(0, 500) : v == null ? '' : String(v).slice(0, 500);
-const strList = v => Array.isArray(v) ? v.map(str).filter(Boolean).slice(0, 40) : [];
+const strList = v => Array.isArray(v) ? v.map(str).filter(Boolean).slice(0, 60) : [];
 async function importBackup(buf, source = '') {
   if (!window.JSZip) throw new Error('O compactador não carregou. Verifique a internet.');
   let zip; try { zip = await JSZip.loadAsync(buf); } catch { throw new Error('Este arquivo não é um backup do Excelência Studio.'); }
@@ -1245,7 +1308,7 @@ async function importBackup(buf, source = '') {
     if (!p || !catIds.has(str(p.catalogId))) continue;
     const images = strList(p.images); if (!images.length) continue;
     const crop = p.crop && typeof p.crop === 'object' ? { z: +p.crop.z || 1, x: isFinite(+p.crop.x) ? +p.crop.x : 0.5, y: isFinite(+p.crop.y) ? +p.crop.y : 0.35 } : { z: 1, x: 0.5, y: 0.35 };
-    await DB.put('products', { id: str(p.id) || uid(), catalogId: str(p.catalogId), order: +p.order || n, page: +p.page || null, name: str(p.name), ref: str(p.ref), colors: strList(p.colors), sizes: strList(p.sizes), desc: str(p.desc), price: str(p.price), priceOrig: str(p.priceOrig), images, main: images.includes(str(p.main)) ? str(p.main) : images[0], crop, tag: str(p.tag) });
+    await DB.put('products', { id: str(p.id) || uid(), catalogId: str(p.catalogId), order: +p.order || n, page: +p.page || null, name: str(p.name), ref: str(p.ref), colors: strList(p.colors), sizes: strList(p.sizes), desc: str(p.desc), price: str(p.price), priceOrig: str(p.priceOrig), raw: strList(p.raw), images, main: images.includes(str(p.main)) ? str(p.main) : images[0], crop, tag: str(p.tag) });
     n++;
   }
   const counts = {}; m.products.forEach(p => { const c = str(p?.catalogId); counts[c] = (counts[c] || 0) + 1; });
